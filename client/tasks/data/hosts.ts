@@ -307,14 +307,17 @@ export function mergeHostTasks(own: TasksHandle, hosts: BoardHosts, remotes: rea
   for (const lane of LANE_ORDER) {
     const cards = own.lanes[lane].cards.map((card) => stampCard(card, ownHost));
     let added = false;
+    const others: LaneModel[] = [];
     for (const remote of remotes) {
       const host = taskHost(remote.host.id, remote.host.label, true);
-      for (const card of remote.tasks.lanes[lane].cards) {
+      const other = remote.tasks.lanes[lane];
+      others.push(other);
+      for (const card of other.cards) {
         cards.push(stampCard(card, host));
         added = true;
       }
     }
-    lanes[lane] = laneOf(own.lanes[lane], remotes.map((remote) => remote.tasks.lanes[lane]), cards, added);
+    lanes[lane] = laneOf(own.lanes[lane], others, cards, added);
   }
   const byId = new Map<string, TaskCard>();
   for (const [id, card] of own.byId) byId.set(id, stampCard(card, ownHost));
