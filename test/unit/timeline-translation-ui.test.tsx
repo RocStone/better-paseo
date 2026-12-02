@@ -8,7 +8,7 @@ import type { TranslationJobState } from "../../shared/timeline-translation";
 import "./helpers/quiet-renderer";
 import { hostChildren, measureHostTree } from "./helpers/yoga-host-layout";
 import { DEFAULT_PREFERENCES, resetEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
-import { buildThemeTokens } from "../../client/components/theme-tokens";
+import { buildThemeTokens, withAlpha } from "../../client/components/theme-tokens";
 import {
   DEFAULT_TIMELINE_TRANSLATION_SETTINGS,
   getTranslationSettingsState,
@@ -399,9 +399,10 @@ describe.each(["web", "ios", "android"] as const)("%s thought translation", (pla
     await act(async () => pending.resolve(doneState("译文")));
     await vi.waitFor(() => expect(JSON.stringify(renderer!.toJSON())).toContain("译文"));
     expect(button().findAll((node) => node.props.testID === "reasoning-translate-spinner")).toHaveLength(0);
-    expect(renderer!.root.findByType(DisclosureHeader).props.actionsActive).toBe(true);
-    await act(async () => renderer!.root.find((node) => String(node.type) === "Pressable" && node.props.testID === "reasoning-translate").props.onPress({ stopPropagation() {} }));
-    expect(renderer!.root.findByType(DisclosureHeader).props.actionsActive).toBe(false);
+    const slot = renderer!.root.find((node) => String(node.type) === "View" && node.props.testID === "timeline-row-actions");
+    expect(slot.props.pointerEvents).toBe("auto");
+    expect(button().props.accessibilityLabel).toBe("Show original");
+    await act(async () => button().props.onPress({ stopPropagation() {} }));
     expect(JSON.stringify(renderer!.toJSON())).toContain("First thought");
   });
 });
@@ -815,7 +816,7 @@ describe("timeline translation", () => {
     ]);
     expect(StyleSheet.flatten(slot.props.style).opacity).toBe(0);
     expect(slot.findAllByProps({ testID: "row-action-fade" })).toHaveLength(0);
-    await act(async () => slot.props.onFocus());
+    await act(async () => slot.props.onFocus({ target: { matches: () => true } }));
     expect(StyleSheet.flatten(slot.props.style).opacity).toBe(1);
     const fade = slot.findByProps({ testID: "row-action-fade", pointerEvents: "none" });
     expect(StyleSheet.flatten(fade.props.style)).toMatchObject({
@@ -941,10 +942,18 @@ describe("timeline translation", () => {
     const hovered = measureHostTree(renderer!.root, { width });
     expect(hovered.get(slot)).toEqual(before.get(slot));
     expect(hovered.get(row)).toEqual(before.get(row));
+    const pointerFocus = { target: { matches: () => false } };
+    act(() => slot.props.onFocus(pointerFocus));
     await act(async () => button.props.onPress({ stopPropagation() {} }));
     await act(async () => wrapper.props.onPointerLeave());
+    expect(slot.props.pointerEvents).toBe("none");
+    expect(StyleSheet.flatten(slot.props.style).opacity).toBe(0);
+    expect(header.props.target).toBe("等待构建");
+    await act(async () => wrapper.props.onPointerEnter());
     expect(slot.props.pointerEvents).toBe("auto");
+    expect(button.props.accessibilityLabel).toBe("Show original");
     await act(async () => button.props.onPress({ stopPropagation() {} }));
+    await act(async () => wrapper.props.onPointerLeave());
     expect(slot.props.pointerEvents).toBe("none");
   });
 
@@ -1724,7 +1733,7 @@ describe("notice translation", () => {
     expect(backdrop.left + backdrop.width).toBe(375);
     const fade = slot.findByProps({ testID: "row-action-fade", pointerEvents: "none" });
     expect(StyleSheet.flatten(fade.props.style)).toMatchObject({
-      experimental_backgroundImage: `linear-gradient(to right, transparent, ${tokens.v2.surfaceCode} 20px, ${tokens.v2.surfaceCode})`,
+      experimental_backgroundImage: `linear-gradient(to right, ${withAlpha(tokens.v2.surfaceCode, 0)}, ${tokens.v2.surfaceCode} 20px, ${tokens.v2.surfaceCode})`,
     });
 
     await act(async () => button().props.onPress({ stopPropagation }));
@@ -1736,7 +1745,7 @@ describe("notice translation", () => {
     expect(renderer!.root.findAll((node) => String(node.type) === "Pressable" && node.props.testID === "notice-translate")).toHaveLength(0);
   });
 
-  it("reveals the translate slot on hover on desktop web, keeps it visible while translated, and opens the block context menu", async () => {
+  it("reveals the translate slot on hover on desktop web, hides it after translating and leaving the row, and opens the block context menu", async () => {
     const source = "snapcompact disabled: no installed font covers the whole transcript; trying the next preferred compaction method.";
     mocks.rpc.mockResolvedValue(doneState("已翻译警告"));
     vi.stubGlobal("window", { getSelection: () => null, innerWidth: 1280, innerHeight: 800 });
@@ -1788,8 +1797,8 @@ describe("notice translation", () => {
       await act(async () => translateItem.props.onPress());
       await vi.waitFor(() => expect(JSON.stringify(renderer!.toJSON())).toContain("已翻译警告"));
       act(() => container.props.onPointerLeave());
-      expect(slot().props.pointerEvents).toBe("auto");
-      expect(StyleSheet.flatten(slot().props.style).opacity).toBe(1);
+      expect(slot().props.pointerEvents).toBe("none");
+      expect(StyleSheet.flatten(slot().props.style).opacity).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1826,12 +1835,38 @@ describe("task list translation", () => {
     expect(buttonFrame.left + buttonFrame.width).toBe(640);
     expect(slot().props.pointerEvents).toBe("none");
     expect(StyleSheet.flatten(slot().props.style).opacity).toBe(0);
-    act(() => slot().props.onFocus());
+    act(() => slot().props.onFocus({ target: { matches: () => true } }));
     expect(slot().props.pointerEvents).toBe("auto");
     const focusedFrame = measureHostTree(renderer!.root, { width: 640 }).get(button)!;
     expect(focusedFrame).toEqual(buttonFrame);
     act(() => slot().props.onBlur());
     expect(slot().props.pointerEvents).toBe("none");
+  });
+
+  it("keeps the touch checklist's translation button beside the progress instead of over it", async () => {
+    mocks.hover = false;
+    updateEnhancerPreferences({ blockDetails: true });
+    await act(async () => {
+      renderer = TestRenderer.create(
+        <BlockPlacementContext.Provider value={{ agentId: "agent-todo", at: 100, kind: "todo" }}>
+          {React.createElement(LiveTodoRenderer, todoProps([
+            { text: "Check settings", completed: true }, { text: "Ship the fix", completed: true },
+          ], "ios") as never)}
+        </BlockPlacementContext.Provider>,
+      );
+    });
+    const root = renderer!.root;
+    const slot = root.find((node) => String(node.type) === "View" && node.props.testID === "timeline-row-actions");
+    const button = slot.find((node) => String(node.type) === "Pressable" && node.props.testID === "task-list-translate");
+    const done = root.find((node) => String(node.type) === "Text" && node.props.children === "All done");
+    expect(slot.props.pointerEvents).toBe("auto");
+    expect(slot.findAllByProps({ testID: "row-action-fade" })).toHaveLength(0);
+    const frames = measureHostTree(root, { width: 390, textScale: 1.3 });
+    const doneFrame = frames.get(done)!;
+    const buttonFrame = frames.get(button)!;
+    expect(doneFrame.width).toBeGreaterThan(0);
+    expect(doneFrame.left + doneFrame.width).toBeLessThanOrEqual(buttonFrame.left);
+    expect(buttonFrame.left + buttonFrame.width).toBeLessThanOrEqual(390);
   });
 
   it("translates every task in a live checklist, toggles back to original, and hides when translation is off", async () => {
