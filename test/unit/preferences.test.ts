@@ -34,6 +34,12 @@ const V1 = {
 };
 
 describe("preferences v2 defaults", () => {
+  it("keeps interactive reply handoff off until explicitly enabled", () => {
+    expect(DEFAULT_PREFERENCES.liveUiReplies).toBe(false);
+    expect(parsePreferences({}).liveUiReplies).toBe(false);
+    expect(parsePreferences({ liveUiReplies: "true" }).liveUiReplies).toBe(false);
+    expect(storedPart(parsePreferences({ liveUiReplies: true })).liveUiReplies).toBe(true);
+  });
   it.each(["zinc", "midnight", "claude", "ghostty", "pureBlack"] as const)("preserves the %s accent", (accent) => {
     expect(parsePreferences({ accent }).accent).toBe(accent);
     expect(storedPart({ ...DEFAULT_PREFERENCES, accent }).accent).toBe(accent);
@@ -287,18 +293,18 @@ describe("daemon-backed store (S5 fix round 1)", () => {
     expect(persist).toHaveBeenCalledWith(expect.objectContaining({ codeFontSize: 16 }));
     expect(persist.mock.calls[0]![0]).not.toHaveProperty("debugPerf");
   });
-  it("stores details size independently, reloads it and resets it to 14", async () => {
+  it("stores details size independently, reloads it and resets it to 13", async () => {
     const { mod, local } = await freshModule();
     const persist = vi.fn();
     mod.setPreferencePersister(persist);
-    expect(mod.getEnhancerPreferences().detailsFontSize).toBe(14);
+    expect(mod.getEnhancerPreferences().detailsFontSize).toBe(13);
     mod.updateEnhancerPreferences({ detailsFontSize: 18 });
     mod.updateEnhancerPreferences({ codeFontSize: 22, blockFontSize: 20 });
     expect(mod.getEnhancerPreferences().detailsFontSize).toBe(18);
     expect(readStoredPreferences(local).detailsFontSize).toBe(18);
     expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ detailsFontSize: 18 }));
     mod.resetEnhancerPreferences();
-    expect(mod.getEnhancerPreferences().detailsFontSize).toBe(14);
+    expect(mod.getEnhancerPreferences().detailsFontSize).toBe(13);
   });
   it("persists the hover choice to the daemon and reloads it from the cache", async () => {
     const { mod, local } = await freshModule();

@@ -1,3 +1,4 @@
+import { hoverFill } from "../../client/tasks/hover-fill";
 import { actionIconOnly } from "../../client/tasks/cards/action-row";
 import { nativeProseText } from "./helpers/native-prose-text";
 /**
@@ -10,6 +11,8 @@ import React from "react";
 import { PixelRatio, StyleSheet, View } from "react-native";
 import { hostChildren, measureHostTree } from "./helpers/yoga-host-layout";
 import { TodoRow } from "../../client/tasks/cards/todo-row";
+import { startErrorDismissals } from "../../client/tasks/data/error-dismissals";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,12 +49,17 @@ vi.mock("react-native", async () => {
 const opened = vi.hoisted(() => ({ openLink: vi.fn() }));
 vi.mock("../../client/components/open-link", () => opened);
 
+const daemonHome = vi.hoisted(() => ({ value: "/Users/dev" }));
+vi.mock("../../client/state/home-directory", () => ({ useHomeDirectory: () => daemonHome.value }));
+
 const folder = vi.hoisted(() => ({
   reveal: vi.fn<(_input: { cwd: string; path: string }) => Promise<{ revealed: string | null; error: string | null }>>(),
+  paseo: {},
 }));
 vi.mock("@getpaseo/plugin/client", async (original) => ({
   ...await original<object>(),
   useRpc: () => folder.reveal,
+  usePaseo: () => folder.paseo,
 }));
 
 // A test can stand in for a desktop's fine pointer, which hovers.
@@ -68,7 +76,7 @@ vi.mock("../../client/ui/use-input-capabilities", async (original) => {
 });
 
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(async (_text: string) => {}), show: vi.fn(), error: vi.fn() }));
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
+vi.mock("@getpaseo/plugin/client/ui", async () => {
   const react = await import("react");
   const rn = await import("./helpers/rn-mock");
   return {
@@ -84,6 +92,7 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
 });
 
 import "./helpers/quiet-renderer";
+import { asExitPlan, exitPlanPermission } from "./helpers/plan-request";
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { CARD_PRESETS, type CardSettings, type DensityPreset } from "../../shared/tasks-settings";
 import { previewSampleCards, sampleCards } from "../../client/tasks/sample-cards";
@@ -118,7 +127,7 @@ import {
   subtaskSummary,
   type TaskCardViewProps,
 } from "../../client/tasks/cards";
-import { SpinnerRing, statusRingHolders } from "../../client/tasks/cards/status-icon";
+import { ICON_LIVE_AREA, SpinnerRing, statusRingHolders } from "../../client/tasks/cards/status-icon";
 import { detailColors } from "../../client/tasks/cards/detail-charts";
 import { createTitleUpdateControl } from "../../client/tasks/actions/title-update";
 import type { TitleUpdateState } from "../../shared/title-generation";
@@ -136,7 +145,7 @@ import { MarkdownView } from "../../client/components/markdown/markdown-view";
 import { getEnhancerPreferences, updateEnhancerPreferences } from "../../client/preferences";
 import { variantMetrics } from "../../client/components/markdown/render/styles";
 import { modeIcon } from "../../client/tasks/cards/mode-icons";
-import { menuChrome } from "../../client/tasks/board/menu";
+import { menuChrome } from "../../client/ui/menu/cascade-menu";
 import { CardContextMenu, cardMenuSections } from "../../client/tasks/cards/card-menu";
 import { HINT_DELAY_MS } from "../../client/tasks/cards/card-hints";
 import { cardStrings } from "../../client/tasks/cards/strings";
@@ -210,16 +219,17 @@ describe("unavailable task operations", () => {
   });
 
   it("names a home folder as ~ in the hint and keeps the task's own path and copies unchanged", async () => {
-    const raw = "/Users/luke/workspace/rrd/beautiful-chat/.worktrees/bench-013";
+    daemonHome.value = "/Users/alice";
+    const raw = "/Users/alice/workspace/org/beautiful-chat/.worktrees/bench-013";
     const card = { ...sampleCards(NOW)[0]!, availability: unavailableTask({ code: "workspace_unavailable", detail: raw }) };
     const tree = await render(cardElement(card));
     await act(async () => hostByTestId(tree.root, "task-availability-corner-hit").props.onPress({ stopPropagation() {} }));
     expect(texts(hostByTestId(tree.root, "task-availability-hint-title"))).toEqual(["工作区已不可用"]);
     const path = hostByTestId(tree.root, "task-availability-hint-path");
-    expect(texts(path)).toEqual(["~/workspace/rrd/beautiful-chat/.worktrees/bench-013"]);
+    expect(texts(path)).toEqual(["~/workspace/org/beautiful-chat/.worktrees/bench-013"]);
     // It may wrap after each slash, so a narrow card breaks between folders.
-    expect(path.children.join("")).toContain("/\u200bworkspace/\u200brrd/");
-    expect(hostByTestId(tree.root, "task-availability-corner-hit").props.accessibilityLabel).toContain("~/workspace/rrd/beautiful-chat/.worktrees/bench-013");
+    expect(path.children.join("")).toContain("/\u200bworkspace/\u200borg/");
+    expect(hostByTestId(tree.root, "task-availability-corner-hit").props.accessibilityLabel).toContain("~/workspace/org/beautiful-chat/.worktrees/bench-013");
     expect(card.availability.issue?.detail).toBe(raw);
     const copied: string[] = [];
     const healthy = sampleCards(NOW)[0]!;
@@ -469,7 +479,7 @@ describe("unavailable task operations", () => {
       top: "100%",
       padding: 8,
       backgroundColor: chrome.background,
-      borderColor: chrome.border,
+      borderColor: chrome.edge,
       borderWidth: StyleSheet.hairlineWidth,
       borderRadius: 8,
       boxShadow: chrome.shadow,
@@ -501,7 +511,7 @@ describe("unavailable task operations", () => {
       paddingTop: 8,
       paddingBottom: 9,
       gap: 4,
-      borderColor: chrome.border,
+      borderColor: chrome.edge,
       borderWidth: StyleSheet.hairlineWidth,
       borderRadius: 8,
       boxShadow: chrome.shadow,
@@ -520,6 +530,14 @@ function sample(id: string): TaskCard {
   const card = sampleCards(NOW).find((candidate) => candidate.id === id);
   if (!card) throw new Error(`no sample ${id}`);
   return card;
+}
+
+/**
+ * The sample tool permission as another request kind. A mode change answers
+ * with the same Allow and Deny; every kind takes the request section.
+ */
+function asKind(card: TaskCard, kind: "plan" | "mode" | "other"): TaskCard {
+  return { ...card, permission: { ...card.permission!, kind } };
 }
 
 let renderer: ReactTestRenderer | null = null;
@@ -708,6 +726,7 @@ function byLabel(root: ReactTestInstance, label: string): ReactTestInstance {
 }
 
 beforeEach(() => {
+  daemonHome.value = "/Users/dev";
   motion.reduced = false;
   motion.layouts.mockClear();
   motion.loops.length = 0;
@@ -946,7 +965,8 @@ describe("StatusIcon", () => {
     const markContainer = hostByTestId(spinner, "running-mark");
     const [track, arc] = markContainer.children as ReactTestInstance[];
     expect(markContainer.children).toHaveLength(2);
-    const mark = statusMarkSize(13);
+    // The ring spans the box's Lucide live area, as wide as the glyph it stands in for.
+    const mark = 13 * ICON_LIVE_AREA;
     expect(flat(track!.props.style)).toMatchObject({ width: mark, borderRadius: mark / 2, borderWidth: (1.5 * mark) / 12, borderColor: "#d93636", opacity: 0.3 });
     expect(flat(track!.props.style).backgroundColor).toBeUndefined();
     expect(flat(arc!.props.style)).toMatchObject({ borderColor: "transparent", borderTopColor: "#d93636", opacity: 0.9 });
@@ -1369,25 +1389,27 @@ describe("TaskCardView rows", () => {
     const old = { ...orphan, parent: { id: "old", title: "多设备连接", missing: true, archived: false } };
     await act(async () => tree.update(cardElement(old, { onReveal, fields: fields("minimal") })));
     expect(texts(hostByTestId(tree.root, "task-card-meta"))).toEqual(["多设备连接"]);
-    // Historical links retain one label across parent states; the icon follows the archive state.
+    // Historical links keep the unlink icon across parent states.
     const subtaskMarks = () => tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-card-subtask-mark");
-    const tagIcons = () => icons(hostByTestId(tree.root, "task-card-meta-archived"));
     const inferred = (parent: Partial<NonNullable<TaskCard["parent"]>>) => ({ ...orphan, parent: { id: "former", title: "多设备连接", missing: true, archived: true, ...parent, detached: true as const } });
     const cases = [
-      { parent: { archivedAs: "agent" as const }, zh: ["多设备连接", "历史关联"], en: ["多设备连接", "History"], icon: "Archive" },
-      { parent: { archived: false, archivedAs: "workspace" as const }, zh: ["多设备连接", "历史关联"], en: ["多设备连接", "History"], icon: "Archive" },
+      { parent: { archivedAs: "agent" as const }, zh: "多设备连接", en: "多设备连接" },
+      { parent: { archived: false, archivedAs: "workspace" as const }, zh: "多设备连接", en: "多设备连接" },
       // Restored: on the board, not archived.
-      { parent: { missing: false, archived: false }, zh: ["多设备连接", "历史关联"], en: ["多设备连接", "History"], icon: "Info" },
+      { parent: { missing: false, archived: false }, zh: "多设备连接", en: "多设备连接" },
       // Unreadable: no title, archive unknown.
-      { parent: { title: null, archived: null }, zh: ["父任务", "历史关联"], en: ["Parent task", "History"], icon: "Info" },
+      { parent: { title: null, archived: null }, zh: "父任务", en: "Parent task" },
     ];
-    for (const { parent, zh, en, icon } of cases) {
+    for (const { parent, zh, en } of cases) {
       await act(async () => tree.update(cardElement(inferred(parent), { onReveal, fields: fields("minimal") })));
-      expect(texts(hostByTestId(tree.root, "task-card-meta"))).toEqual(zh);
-      expect(tagIcons()).toEqual([icon]);
+      expect(texts(hostByTestId(tree.root, "task-card-meta"))).toEqual([zh]);
+      const history = hostByTestId(tree.root, "task-card-meta-history");
+      expect(icons(history)).toEqual(["Unlink"]);
+      expect(history.props.accessibilityLabel).toContain("历史关联根据归档时间推测，可能有误");
       expect(subtaskMarks()).toHaveLength(0);
       await act(async () => tree.update(cardElement(inferred(parent), { onReveal, fields: fields("minimal"), language: "en" })));
-      expect(texts(hostByTestId(tree.root, "task-card-meta"))).toEqual(en);
+      expect(texts(hostByTestId(tree.root, "task-card-meta"))).toEqual([en]);
+      expect(hostByTestId(tree.root, "task-card-meta-history").props.accessibilityLabel).toContain("The former relationship is inferred");
     }
     await act(async () => hostByTestId(tree.root, "task-card-meta-parent").props.onPress());
     expect(onReveal).toHaveBeenLastCalledWith("former");
@@ -1397,20 +1419,37 @@ describe("TaskCardView rows", () => {
     platform.__rnMockOS = "web";
     try {
       const web = await render(cardElement(inferred({ archivedAs: "agent" }), { onReveal, fields: fields("minimal") }));
-      expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toContain("历史关联根据归档时间推测，可能有误");
-      expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toContain("父任务：已归档");
+      expect(hostByTestId(web.root, "task-card-meta-history").props.dataSet?.bctip).toContain("历史关联根据归档时间推测，可能有误");
+      expect(hostByTestId(web.root, "task-card-meta-history").props.dataSet?.bctip).toContain("父任务：已归档");
       await act(async () => web.update(cardElement(inferred({ archived: false, archivedAs: "workspace" }), { onReveal, fields: fields("minimal") })));
-      expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toContain("父任务：工作区已归档");
+      expect(hostByTestId(web.root, "task-card-meta-history").props.dataSet?.bctip).toContain("父任务：工作区已归档");
       await act(async () => web.update(cardElement(inferred({ missing: false, archived: false }), { onReveal, fields: fields("minimal") })));
-      expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toContain("父任务当前未归档");
+      expect(hostByTestId(web.root, "task-card-meta-history").props.dataSet?.bctip).toContain("父任务当前未归档");
       await act(async () => web.update(cardElement(inferred({ archived: null }), { onReveal, fields: fields("minimal"), language: "en" })));
-      expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toContain("Parent archive status unknown");
+      expect(hostByTestId(web.root, "task-card-meta-history").props.dataSet?.bctip).toContain("Parent archive status unknown");
       await act(async () => web.update(cardElement(orphan, { onReveal, fields: fields("minimal"), language: "en" })));
       expect(hostByTestId(web.root, "task-card-meta-parent-tag-tip").props.dataSet?.bctip).toBe("Parent: Archived");
     } finally {
       if (saved === undefined) delete platform.__rnMockOS;
       else platform.__rnMockOS = saved;
     }
+  });
+
+  it.each([false, true])("keeps the historical link on the card corner diagonal with a context ring (compact: %s)", async (compact) => {
+    const parent = sample("sample-child-1").parent!;
+    const card = { ...sample("sample-running"), parent, context: { usedTokens: 90, maxTokens: 100 } };
+    const tree = await render(cardElement(card, { compact }));
+    const ringStyle = flat(hostByTestId(tree.root, "task-card-context").props.style);
+    const ringWidth = flat(hostByTestId(tree.root, "context-ring").props.style).width;
+    await act(async () => tree.update(cardElement({ ...card, parent: { ...parent, detached: true } }, { compact })));
+    const frame = flat(hostByTestId(tree.root, `task-card-${card.id}`).props.style);
+    const meta = hostByTestId(tree.root, "task-card-meta");
+    const history = hostByTestId(meta, "task-card-meta-history");
+    const inset = flat(history.props.style);
+    expect(inset).toMatchObject({ width: ringWidth, height: ringStyle.height, marginRight: ringStyle.marginRight, justifyContent: "center" });
+    expect(history.find((node) => (node.type as unknown) === "Icon").props.size).toBe(ringWidth);
+    expect(Number(frame.paddingTop) + (Number(inset.height) - Number(inset.width)) / 2).toBe(Number(frame.paddingHorizontal) + Number(inset.marginRight));
+    expect(flat(hostByTestId(meta, "task-card-context").props.style).marginRight).toBeCloseTo(0);
   });
 
   it.each([
@@ -1455,6 +1494,59 @@ describe("TaskCardView rows", () => {
     const mark = tree.root.find((node) => (node.type as unknown) === "Icon" && node.props.name === "CircleX");
     expect(mark.props.color).toBe("#6b6b75");
     expect(icons(tree.root)).not.toContain("Square");
+  });
+
+  it.each([LIGHT, DARK])("shows and clears hover feedback on the error dismiss button", async (theme) => {
+    const platform = globalThis as { __rnMockOS?: string };
+    const saved = platform.__rnMockOS;
+    platform.__rnMockOS = "web";
+    try {
+      const tree = await render(cardElement(sample("sample-failed"), { theme }));
+      const button = () => byLabel(tree.root, "关闭错误提示");
+      expect(flat(button().props.style).boxShadow).toBeUndefined();
+      await act(async () => button().props.onHoverIn());
+      const tokens = buildTaskTokens(theme.colors);
+      expect(flat(button().props.style).backgroundColor).toBe(hoverFill(tokens.card.failed, tokens.foreground, true, false));
+      expect(flat(button().props.style).boxShadow).toBeUndefined();
+      await act(async () => button().props.onHoverOut());
+      expect(flat(button().props.style).backgroundColor).toBe("transparent");
+    } finally {
+      if (saved === undefined) delete platform.__rnMockOS;
+      else platform.__rnMockOS = saved;
+    }
+  });
+
+  it.each([
+    { compact: false, size: 24, hitSlop: 8, icon: 12 },
+    { compact: true, size: 36, hitSlop: 4, icon: 14 },
+  ])("keeps the error dismiss mark at $size when compact is $compact", async ({ compact, size, hitSlop, icon }) => {
+    const tree = await render(cardElement(sample("sample-failed"), { compact }));
+    const dismiss = byLabel(tree.root, "关闭错误提示");
+    const style = flat(typeof dismiss.props.style === "function" ? dismiss.props.style({ pressed: false }) : dismiss.props.style);
+    expect(style).toMatchObject({ width: size, height: size, borderRadius: size / 2 });
+    expect(dismiss.props.hitSlop).toBe(hitSlop);
+    expect(dismiss.find((node) => (node.type as unknown) === "Icon" && node.props.name === "X").props.size).toBe(icon);
+  });
+
+  it("dismisses the current error without changing the task and shows a later error", async () => {
+    const rpc = vi.fn(async (contract: { name: string }, input: { agentId: string; error: string }) =>
+      contract.name === "tasks.error-dismissals" ? { entries: [] } : { ...input, dismissedAt: Date.now() });
+    let stop!: () => void;
+    await act(async () => { stop = startErrorDismissals({ rpc } as unknown as PluginClientContext); });
+    const card = sample("sample-failed");
+    const tree = await render(cardElement(card));
+    const dismiss = byLabel(tree.root, "关闭错误提示");
+    const style = flat(typeof dismiss.props.style === "function" ? dismiss.props.style({ pressed: false }) : dismiss.props.style);
+    expect(style.width).toBe(style.height);
+    expect(style.borderRadius).toBe(Number(style.width) / 2);
+    await act(async () => {
+      byLabel(tree.root, "关闭错误提示").props.onPress({ stopPropagation() {} });
+    });
+    expect(tree.root.findAll((node) => node.props.testID === "task-card-reason")).toHaveLength(0);
+    expect(card.status).toBe("failed");
+    await act(async () => { tree.update(cardElement({ ...card, error: "A new error" })); });
+    expect(hostByTestId(tree.root, "task-card-reason")).toBeDefined();
+    await act(async () => { tree.unmount(); stop(); });
   });
 
   it.each([LIGHT, DARK])("draws API errors in danger red on a done card", async (theme) => {
@@ -1548,7 +1640,7 @@ describe("TaskCardView rows", () => {
     const box = (style: unknown) => {
       const flatStyle = flat(style);
       return {
-        height: flatStyle.height,
+        height: flatStyle.height ?? flatStyle.minHeight,
         radius: flatStyle.borderRadius ?? flatStyle.borderTopLeftRadius,
         padding: flatStyle.paddingHorizontal,
         gap: flatStyle.gap,
@@ -1614,18 +1706,23 @@ describe("TaskCardView rows", () => {
     expect(icons(byLabel(tree.root, "允许"))).toEqual(["Check"]);
   });
 
-  it("on a phone, keeps the action labels on one line, sized to their text, in one row", async () => {
-    const card = sample("sample-input");
+  it("on a phone, keeps a mode request's action labels on one line, sized to their text, Stop alone on the bar above", async () => {
+    // A mode change answers under its divider as a tool permission does; no Open: Stop alone takes the bar, as on a running card.
+    const card = asKind(sample("sample-input"), "mode");
     const buttons = permissionButtons(card.permission!, "en");
     const element = (stopPhase: StopPhase) =>
-      cardElement(card, { compact: true, language: "en", permissionButtons: buttons, onStop: () => {}, stopPhase });
+      cardElement(card, { compact: true, language: "en", permissionButtons: buttons, onStop: () => {}, onOpen: undefined, stopPhase });
     const tree = await render(element("idle"));
+    expect(texts(hostByTestId(tree.root, "task-card-question-actions"))).toEqual(["Allow", "Deny"]);
+    expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["Stop"]);
+    expect(rows(tree.root, card.id).indexOf("task-card-actions")).toBeLessThan(rows(tree.root, card.id).indexOf("task-card-permission"));
+    expect(flat(hostByTestId(tree.root, "task-card-question-actions").props.style).flexWrap).toBeUndefined();
     const allow = flat(byLabel(tree.root, "Allow").props.style);
     expect(allow).toMatchObject({ minHeight: 32, flexGrow: 1, flexShrink: 0, flexBasis: "auto", minWidth: 32 });
     expect(allow.height).toBeUndefined();
     expect(allow.flex).toBeUndefined();
     const label = byLabel(tree.root, "Allow").find((node) => (node.type as unknown) === "Text");
-    expect(label.props.numberOfLines).toBe(1);
+    expect(label.props.numberOfLines).toBeUndefined();
     expect(flat(label.props.style).flexShrink).toBe(0);
     // No flexWrap: on Android it left a phantom second row's height under the buttons.
     expect(flat(hostByTestId(tree.root, "task-card-actions").props.style).flexWrap).toBeUndefined();
@@ -1647,29 +1744,118 @@ describe("TaskCardView rows", () => {
     expect(icons(confirm)).toEqual(["OctagonAlert"]);
   });
 
-  it("draws the permission summary, its buttons and the remaining count", async () => {
-    const buttons: PermissionButton[] = [
-      { key: "allow", label: "允许", variant: "primary", kind: "respond", action: { behavior: "allow", id: null } },
-      { key: "deny", label: "拒绝", variant: "secondary", kind: "respond", action: { behavior: "deny", id: null } },
-    ];
+  // A mode change, a real ExitPlanMode and an unknown request take a tool permission's section.
+  it.each([
+    { kind: "mode", divider: "待授权", answers: ["允许", "拒绝"], controls: ["打开"] },
+    { kind: "plan", divider: "待确认", answers: ["拒绝", "实施"], controls: ["打开"] },
+    { kind: "other", divider: "待回答", answers: ["去回答"], controls: [] },
+  ] as const)("draws a $kind request's summary, its answers and the remaining count in its section", async ({ kind, divider, answers, controls }) => {
+    const base = sample("sample-input");
+    const card = kind === "plan" ? { ...asExitPlan(base), permission: { ...exitPlanPermission(), remaining: 1 } } : asKind(base, kind);
+    const buttons = permissionButtons(card.permission!, "zh", true);
     const onPermission = vi.fn();
     const onOpen = vi.fn();
-    const card = sample("sample-input");
     const tree = await render(cardElement(card, { permissionButtons: buttons, onPermission, onOpen }));
     const all = texts(tree.root);
-    expect(all).toContain("Bash · npm run db:migrate -- --env staging");
+    expect(all).toContain(kind === "plan" ? "计划 · Ship the request layout" : "Bash · npm run db:migrate -- --env staging");
+    expect(all).not.toContain("ExitPlanMode");
     expect(all).toContain("还有 1 条");
-    expect(all).toContain("等待 4m");
-    // The wait sits on the buttons' row, under the divider, not on a footer row above it.
-    expect(rows(tree.root, "sample-input")).not.toContain("task-card-footer");
-    expect(texts(hostByTestId(hostByTestId(tree.root, "task-card-permission"), "task-card-footer"))).toEqual(["等待 4m"]);
-    // A tablet's Open takes a row of its own under the answer row.
-    expect(texts(hostByTestId(hostByTestId(tree.root, "task-card-permission"), "task-card-control-row"))).toEqual(["打开"]);
-    // The buttons start at the card's edge, as its text does, not under the request's icon.
+    const request = hostByTestId(tree.root, "task-card-permission");
+    // The wait sits on the divider, not on a footer row above it nor after the answers.
+    expect(rows(tree.root, card.id)).not.toContain("task-card-footer");
+    expect(texts(hostByTestId(request, "task-card-question-divider"))).toEqual([divider, "·", "4m"]);
+    expect(hostByTestId(request, "task-card-answer-row").findAll((node) => node.props.testID === "task-card-footer")).toHaveLength(0);
+    // The controls row comes first, above the divider (an unknown request's "Answer" opens the tab, so it has none here).
+    if (controls.length > 0) {
+      expect(rows(tree.root, card.id).indexOf("task-card-control-row")).toBeLessThan(rows(tree.root, card.id).indexOf("task-card-permission"));
+      expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(controls);
+    } else expect(tree.root.findAll((node) => node.props.testID === "task-card-control-row")).toHaveLength(0);
+    // The divider names it: no icon beside the request's text, which starts at the card's edge.
+    const text = request.find((node) => typeof node.type === "string" && node.props.numberOfLines === 2);
+    expect(icons(text.parent!)).toEqual([]);
     expect(flat(hostByTestId(tree.root, "task-card-answer-row").props.style).paddingLeft).toBeUndefined();
+    expect(texts(hostByTestId(tree.root, "task-card-answer-actions"))).toEqual(answers);
+    byLabel(tree.root, answers.at(-1)!).props.onPress();
+    expect(onPermission).toHaveBeenCalledWith(card, buttons.at(-1));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  // The card names the plan by its title; "View plan" opens the whole plan, and its press does not choose the card.
+  it("titles a plan request and opens the whole plan from View plan", async () => {
+    const card = asExitPlan(sample("sample-input"));
+    const onSelect = vi.fn();
+    const onPermission = vi.fn();
+    const tree = await render(cardElement(card, { permissionButtons: permissionButtons(card.permission!, "zh", true), onPermission, onSelect }));
+    const planDialogs = () => tree.root.findAll((node) => typeof node.type === "string" && node.props.testID === "task-plan-dialog");
+    const request = hostByTestId(tree.root, "task-card-permission");
+    const title = request.find((node) => typeof node.type === "string" && node.props.numberOfLines === 2);
+    expect(texts(title)).toEqual(["计划 · Ship the request layout"]);
+    // The button sits on the title's row, after the title, and keeps its width.
+    const view = byLabel(request, "查看计划");
+    let row = view.parent!;
+    while (!texts(row).includes("计划 · Ship the request layout")) row = row.parent!;
+    expect(flat(row.props.style)).toMatchObject({ flexDirection: "row" });
+    expect(texts(row)).toEqual(["计划 · Ship the request layout", "查看计划"]);
+    expect(flat(view.props.style)).toMatchObject({ flexShrink: 0 });
+    expect(planDialogs()).toHaveLength(0);
+    const stopPropagation = vi.fn();
+    await act(async () => view.props.onPress({ stopPropagation }));
+    expect(stopPropagation).toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onPermission).not.toHaveBeenCalled();
+    const dialog = hostByTestId(tree.root, "task-plan-dialog");
+    expect(tree.root.find((node) => (node.type as unknown) === "Modal").props.title).toBe("计划");
+    expect(dialog.findAllByType(MarkdownView)[0]!.props.text).toBe("# Ship the request layout\n1. Section every request\n2. Test it");
+    // Outside the card's pressable: a press in the dialog never reaches the card.
+    expect(hostByTestId(tree.root, `task-card-${card.id}`).findAll((node) => node.props.testID === "task-plan-dialog")).toHaveLength(0);
+    // Closing it, and a newer plan in its place, both leave it closed.
+    await act(async () => tree.root.find((node) => (node.type as unknown) === "Modal").props.onOpenChange(false));
+    expect(planDialogs()).toHaveLength(0);
+    await act(async () => byLabel(hostByTestId(tree.root, "task-card-permission"), "查看计划").props.onPress({ stopPropagation }));
+    expect(planDialogs()).toHaveLength(1);
+    const newer = asExitPlan(card, { id: "permission-newer-plan" });
+    await act(async () => tree.update(cardElement(newer, { permissionButtons: permissionButtons(newer.permission!, "zh", true), onPermission, onSelect })));
+    expect(planDialogs()).toHaveLength(0);
+  });
+
+  it("offers View plan only on a plan request", async () => {
+    const card = sample("sample-input");
+    const tree = await render(cardElement(card, { permissionButtons: permissionButtons(card.permission!, "zh", true) }));
+    expect(tree.root.findAll((node) => node.props.testID === "task-card-view-plan")).toHaveLength(0);
+  });
+
+  it("lays a tool permission out as a question: controls above its divider, Allow and Deny under it", async () => {
+    const card = sample("sample-input");
+    const buttons = permissionButtons(card.permission!, "zh", true);
+    const onPermission = vi.fn();
+    const onOpen = vi.fn();
+    const tree = await render(cardElement(card, { permissionButtons: buttons, onPermission, onOpen }));
+    expect(texts(tree.root)).toContain("Bash · npm run db:migrate -- --env staging");
+    expect(texts(tree.root)).toContain("还有 1 条");
+    const request = hostByTestId(tree.root, "task-card-permission");
+    expect(rows(tree.root, card.id)).not.toContain("task-card-footer");
+    expect(rows(tree.root, card.id).indexOf("task-card-control-row")).toBeLessThan(rows(tree.root, card.id).indexOf("task-card-permission"));
+    expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["打开"]);
+    // The divider says it waits for approval, and how long; the request's text loses its icon, as a question's does.
+    expect(texts(hostByTestId(request, "task-card-question-divider"))).toEqual(["待授权", "·", "4m"]);
+    expect(hostByTestId(request, "task-card-answer-row").findAll((node) => node.props.testID === "task-card-footer")).toHaveLength(0);
+    const text = request.find((node) => typeof node.type === "string" && node.props.numberOfLines === 2);
+    expect(icons(text.parent!)).toEqual([]);
+    expect(texts(hostByTestId(tree.root, "task-card-answer-actions"))).toEqual(["允许", "拒绝"]);
     byLabel(tree.root, "拒绝").props.onPress();
     expect(onPermission).toHaveBeenCalledWith(card, buttons[1]);
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("on a phone, puts a tool permission's Allow and Deny under its divider and Stop on the bar above", async () => {
+    const card = sample("sample-input");
+    const buttons = permissionButtons(card.permission!, "en");
+    const tree = await render(cardElement(card, { compact: true, language: "en", permissionButtons: buttons, onStop: () => {}, onOpen: undefined }));
+    expect(texts(hostByTestId(tree.root, "task-card-question-actions"))).toEqual(["Allow", "Deny"]);
+    expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["Stop"]);
+    expect(rows(tree.root, card.id).indexOf("task-card-actions")).toBeLessThan(rows(tree.root, card.id).indexOf("task-card-permission"));
+    expect(flat(byLabel(tree.root, "Allow").props.style)).toMatchObject({ minHeight: 32, flexGrow: 1, flexShrink: 0, flexBasis: "auto" });
+    expect(flat(hostByTestId(tree.root, "task-card-question-actions").props.style).flexWrap).toBeUndefined();
   });
 
   it("leaves out a permission summary its title already says", async () => {
@@ -1733,6 +1919,16 @@ describe("ProjectIcon", () => {
     expect(flat(image.props.style).borderRadius).toBeUndefined();
   });
 
+  it("shows the generated phone icon when an image fails and retries a changed image", async () => {
+    const card = sample("sample-running");
+    const withIcon = (uri: string) => ({ ...card, location: { ...card.location, projectIcon: uri } });
+    const tree = await render(cardElement(withIcon("data:image/png;base64,AAAA"), { compact: true }));
+    await act(async () => hostByTestId(tree.root, "project-icon-image").props.onError());
+    expect(hostByTestId(tree.root, "project-icon-generated").find((node) => (node.type as unknown) === "Text").props.children).toBe("B");
+    await act(async () => tree.update(cardElement(withIcon("data:image/png;base64,BBBB"), { compact: true })));
+    expect(hostByTestId(tree.root, "project-icon-image").props.source.uri).toBe("data:image/png;base64,BBBB");
+  });
+
   it.each([false, true])("centres the project icon, status mark and start clock in one column (compact=%s)", async (compact) => {
     const tree = await render(cardElement(sample("sample-running"), { compact }));
     // The nearest host View around a node that sets a width: the column cell it is centred in.
@@ -1752,6 +1948,20 @@ describe("ProjectIcon", () => {
     const clock = hostByTestId(tree.root, "task-card-started").find((node) => (node.type as unknown) === "Icon");
     expect(cell(clock)).toMatchObject(column);
     expect(clock.props.size).toBe(compact ? 14 : 12);
+  });
+
+  it.each([false, true])("scales the title status icon with the title text (compact=%s)", async (compact) => {
+    for (const factor of [0.8, 1, 1.5]) {
+      const tree = await render(React.createElement(TasksTypographyScale, {
+        factor,
+        children: cardElement(sample("sample-done"), { compact }),
+      }));
+      const title = hostByTestId(tree.root, "task-card-title");
+      const status = hostByTestId(tree.root, "status-done");
+      const icon = status.find((node) => (node.type as unknown) === "Icon");
+      expect(icon.props.size).toBe(flat(title.props.style).fontSize);
+      await act(async () => tree.unmount());
+    }
   });
 
   it.each([
@@ -2115,6 +2325,21 @@ describe("TaskCardView actions", () => {
     expect(tree.root.findAll((node) => node.props.testID === "task-card-archive")).toHaveLength(0);
   });
 
+  it("puts Archive between Mark read and Open on a review task, on desktop and phone", async () => {
+    const onArchive = vi.fn();
+    for (const id of ["sample-unread", "sample-failed"]) {
+      const review = { ...sample(id), readable: true };
+      const tree = await render(cardElement(review, { onOpen: vi.fn(), onArchive, onRead: vi.fn() }));
+      expect(texts(hostByTestId(tree.root, "task-card-control-row"))).toEqual(["标为已读", "归档", "打开"]);
+      hostByTestId(tree.root, "task-card-archive").props.onPress();
+      expect(onArchive).toHaveBeenLastCalledWith(id);
+
+      await act(async () => tree.update(cardElement(review, { compact: true, onOpen: vi.fn(), onArchive, onRead: vi.fn() })));
+      expect(texts(hostByTestId(tree.root, "task-card-actions"))).toEqual(["标为已读", "归档", "打开"]);
+      await act(async () => tree.unmount());
+    }
+  });
+
   it("puts Mark unread before Archive on a done task", async () => {
     const onUnread = vi.fn();
     const done = sample("sample-done");
@@ -2240,15 +2465,24 @@ describe("TaskCardView actions", () => {
     expect(texts(hostByTestId(done.root, "task-card-actions"))).toEqual(["打开"]);
     await act(async () => done.unmount());
 
-    // A permission's Allow and Deny follow it; a question's "Answer" already opens the tab.
-    const input = sample("sample-input");
-    const allow = await render(cardElement(input, { compact: true, permissionButtons: permissionButtons(input.permission!, "zh") }));
-    // Beside Allow and Deny it is a square icon, its label read out.
-    const square = byLabel(allow.root, "打开");
-    expect(texts(square)).toEqual([]);
-    expect(icons(square)).toEqual(["ArrowUpRight"]);
-    expect(flat(square.props.style)).toMatchObject({ width: 32, flexGrow: 0 });
-    await act(async () => allow.unmount());
+    // A mode request's and a plan's answers sit under its divider too: Open keeps its label beside Stop.
+    const input = asKind(sample("sample-input"), "mode");
+    for (const asking of [input, asExitPlan(sample("sample-input"))]) {
+      const allow = await render(cardElement(asking, { compact: true, onOpen, onStop: () => {}, permissionButtons: permissionButtons(asking.permission!, "zh") }));
+      expect(texts(hostByTestId(allow.root, "task-card-actions"))).toEqual(["停止", "打开"]);
+      expect(texts(hostByTestId(allow.root, "task-card-question-actions"))).toEqual(asking.permission!.kind === "plan" ? ["拒绝", "实施"] : ["允许", "拒绝"]);
+      expect(flat(byLabel(allow.root, "打开").props.style)).toMatchObject({ flexGrow: 1 });
+      expect(flat(hostByTestId(allow.root, "task-card-stop").props.style)).toMatchObject({ flexGrow: 0 });
+      await act(async () => allow.unmount());
+    }
+    // A tool permission's Allow and Deny sit under its divider, as a question's options do: Open keeps its label beside Stop.
+    const tool = sample("sample-input");
+    const toolCard = await render(cardElement(tool, { compact: true, onOpen, onStop: () => {}, permissionButtons: permissionButtons(tool.permission!, "zh") }));
+    expect(texts(hostByTestId(toolCard.root, "task-card-actions"))).toEqual(["停止", "打开"]);
+    expect(texts(hostByTestId(toolCard.root, "task-card-question-actions"))).toEqual(["允许", "拒绝"]);
+    expect(flat(byLabel(toolCard.root, "打开").props.style)).toMatchObject({ flexGrow: 1 });
+    expect(flat(hostByTestId(toolCard.root, "task-card-stop").props.style)).toMatchObject({ flexGrow: 0 });
+    await act(async () => toolCard.unmount());
     const question = { ...input, permission: { requestId: "q", kind: "question" as const, title: "Which database?", summary: null, actions: [], remaining: 0 } };
     const answer = await render(cardElement(question, { compact: true, onStop: () => {}, permissionButtons: permissionButtons(question.permission!, "zh") }));
     expect(texts(hostByTestId(answer.root, "task-card-actions"))).toEqual(["停止"]);
@@ -2531,15 +2765,19 @@ describe("TaskCardView actions", () => {
     const list = hostByTestId(tree.root, "task-card-subtasks");
     // Drawn without a hover: the button is what tells it from a child with a tab of its own.
     expect(texts(hostByTestId(list, "subtask-session-label-sub-1"))).toEqual(["会话内"]);
+    expect(flat(hostByTestId(list, "subtask-title-row-sub-1").props.style).alignItems).toBe("center");
+    expect(flat(hostByTestId(list, "subtask-session-label-sub-1").props.style).alignSelf).toBeUndefined();
+    expect(flat(hostByTestId(list, "subtask-session-label-sub-1").props.style).borderRadius).toBe(3);
     expect(hostByTestId(list, "subtask-sub-1").props.accessibilityHint).toBe(cardStrings("zh").subagentCard);
     expect(hostByTestId(list, "subtask-title-sub-1").props.numberOfLines).toBe(1);
     expect(flat(hostByTestId(list, "subtask-title-sub-1").props.style)).toMatchObject({ flex: 1, minWidth: 0 });
     for (const child of base.children) expect(list.findAll((node) => node.props.testID === `subtask-session-label-${child.id}`)).toHaveLength(0);
     expect(icons(hostByTestId(list, "subtask-parent-tab-sub-1"))).toEqual(["CornerLeftUp"]);
-    // Provider facts and timing use the same secondary component as ordinary subtasks.
+    // Model, effort and timing use the same secondary components as ordinary subtasks.
     const facts = hostByTestId(list, "subtask-meta-sub-1");
-    expect(texts(facts)[0]).toBe("Opus 5.5 · High · 132.8k tokens");
-    expect(icons(facts)).toEqual(["Shapes", "Clock", "Hourglass"]);
+    expect(texts(facts).slice(0, 2)).toEqual(["Opus 5.5", "High"]);
+    expect(texts(facts).join(" ")).not.toContain("tokens");
+    expect(icons(facts)).toEqual(["Brain", "Clock", "Hourglass"]);
     expect(hostByTestId(list, "subtask-status-sub-1").findByType(BrandMark).props.provider).toBe("claude");
     expect(texts(hostByTestId(list, "subtask-time-sub-1"))).toEqual([formatClockTime(NOW - 3 * 60_000, NOW), "3m"]);
     for (const child of base.children) expect(list.findAll((node) => node.props.testID === `subtask-parent-tab-${child.id}`)).toHaveLength(0);
@@ -3155,7 +3393,7 @@ describe("TaskDetailCards", () => {
     };
     const native = await render(details(sample("sample-done"), { scrollBody: true }));
     expect(hostByTestId(native.root, "detail-body-scroll").props.showsVerticalScrollIndicator).toBe(true);
-    expect(sectionPad(native.root)).toMatchObject({ divider: { marginLeft: 12, marginRight: 12 }, body: { paddingLeft: 6, paddingRight: 6 } });
+    expect(sectionPad(native.root)).toMatchObject({ divider: { marginLeft: 16, marginRight: 16 }, body: { paddingLeft: 10, paddingRight: 10 } });
     await act(async () => native.unmount());
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     try {
@@ -3163,8 +3401,8 @@ describe("TaskDetailCards", () => {
       const scroll = hostByTestId(web.root, "detail-body-scroll");
       expect(scroll.props).toMatchObject({ showsVerticalScrollIndicator: true, dataSet: { bcdetails: "inset" } });
       // The scrollbar's 6 gutter comes out of the right padding: the text keeps the header's edge.
-      expect(sectionPad(web.root)).toMatchObject({ divider: { marginLeft: 12, marginRight: 6 }, body: { paddingLeft: 6, paddingRight: 0 } });
-      expect(flat(hostByTestId(web.root, "detail-header").props.style)).toMatchObject({ paddingLeft: 12, paddingRight: 12 });
+      expect(sectionPad(web.root)).toMatchObject({ divider: { marginLeft: 16, marginRight: 10 }, body: { paddingLeft: 10, paddingRight: 4 } });
+      expect(flat(hostByTestId(web.root, "detail-header").props.style)).toMatchObject({ paddingLeft: 16, paddingRight: 16 });
       await act(async () => web.unmount());
     } finally {
       delete (globalThis as { __rnMockOS?: string }).__rnMockOS;
@@ -3191,7 +3429,7 @@ describe("TaskDetailCards", () => {
       expect(texts(tip)).toEqual(["上下文 · 86%", "172,000 / 200,000 tokens"]);
       expect(flat(tip.props.style)).toMatchObject({
         backgroundColor: chrome.background,
-        borderColor: chrome.border,
+        borderColor: chrome.edge,
         borderWidth: StyleSheet.hairlineWidth,
         borderRadius: 8,
         boxShadow: chrome.shadow,
@@ -3227,7 +3465,7 @@ describe("TaskDetailCards", () => {
         bottom: "100%",
         right: 0,
         backgroundColor: chrome.background,
-        borderColor: chrome.border,
+        borderColor: chrome.edge,
         borderWidth: StyleSheet.hairlineWidth,
         borderRadius: 8,
         boxShadow: chrome.shadow,
@@ -3447,6 +3685,16 @@ describe("TaskDetailCards", () => {
     expect(tree.root.findAll((node) => node.props.testID === "detail-archive")).toHaveLength(0);
   });
 
+  it("offers Archive in a review task's header", async () => {
+    const archive = { pending: vi.fn(() => false), press: vi.fn() };
+    const review = sample("sample-unread");
+    const tree = await render(details(review, { onOpen: vi.fn(), archive }));
+    const order = hostByTestId(tree.root, "detail-actions").findAll((node) => typeof node.type === "string" && typeof node.props.testID === "string" && /^detail-(open|archive)$/.test(node.props.testID)).map((node) => node.props.testID);
+    expect(order).toEqual(["detail-open", "detail-archive"]);
+    await act(async () => hostByTestId(tree.root, "detail-archive").props.onPress());
+    expect(archive.press).toHaveBeenCalledWith(review.id);
+  });
+
   it("offers Mark unread immediately left of Archive in a done task's header", async () => {
     const archive = { pending: vi.fn(() => false), press: vi.fn() };
     const markUnread = { pending: vi.fn(() => false), press: vi.fn() };
@@ -3655,21 +3903,22 @@ describe("TaskDetailCards", () => {
       const node = wide.findAll((node) => String(node.type) === "Text" && node.props.children === value)[0]!;
       expect(flat(node.props.style).fontFamily).toBe(TASK_MONO);
     }
-    expect(flat(wide.props.style)).toMatchObject({ justifyContent: "space-between", flexWrap: "wrap", rowGap: 4 });
+    const wideFrames = measureHostTree(wide, { width: 536, wrapText: true });
+    expect(hostChildren(wide).map((cluster) => wideFrames.get(cluster)?.width)).toEqual([178, 178, 178]);
+    const wideRules = wide.findAll((node) => typeof node.type === "string" && node.props.testID === "detail-summary-rule");
+    expect(wideRules.map((rule) => wideFrames.get(rule)!.left + wideFrames.get(rule)!.width)).toEqual([179, 357]);
     // The strip's flex children are the three clusters and nothing else.
     expect(wide.children.filter((child): child is ReactTestInstance => typeof child !== "string").map((child) => child.props.testID)).toEqual([
       "detail-summary-turn",
       "detail-summary-cost",
       "detail-summary-tokens",
     ]);
-    // Each rule sits inside the cluster it follows, so space-between divides clusters, not rules.
-    expect(flat(hostByTestId(hostByTestId(wide, "detail-summary-turn"), "detail-summary-rule").props.style)).toMatchObject({ width: 1, height: 12, marginLeft: 16, alignSelf: "center", backgroundColor: tokens.border });
+    expect(flat(wideRules[0]!.props.style)).toMatchObject({ width: 1, height: 12, backgroundColor: tokens.border });
     expect(hostByTestId(hostByTestId(wide, "detail-summary-cost"), "detail-summary-rule").props.testID).toBe("detail-summary-rule");
     expect(hostByTestId(wide, "detail-summary-tokens").findAll((node) => typeof node.type === "string" && node.props.testID === "detail-summary-rule")).toHaveLength(0);
-    // No margin between clusters when wide: the hairlines do the dividing.
     for (const key of ["turn", "cost", "tokens"]) {
       const node = hostByTestId(wide, `detail-summary-${key}`);
-      expect(flat(node.props.style).marginRight).toBe(0);
+      expect(flat(node.props.style).marginRight).toBeUndefined();
       expect(node.props.accessible).toBe(true);
     }
 
@@ -3711,14 +3960,13 @@ describe("TaskDetailCards", () => {
     }
   });
 
-  it("keeps a missing turn, cost or token as an em dash slot with its own missing caption", async () => {
+  it("omits an unreported cost while keeping the turn and token slots", async () => {
     const done = sample("sample-done");
     const bare = { ...done, usage: null, timing: { ...done.timing, lastTurnMs: null, lastTurnEndedAt: null } };
     const tree = await render(details(bare, {}, "en"));
-    // The slots do not collapse: a later number cannot reflow the row.
-    expect(texts(hostByTestId(tree.root, "detail-summary"))).toEqual(["—", "Last turn not reported", "—", "Cost not reported", "—", "Token not reported"]);
+    expect(texts(hostByTestId(tree.root, "detail-summary"))).toEqual(["—", "Last turn not reported", "—", "Token not reported"]);
     const tokens = taskTokens(LIGHT);
-    for (const [key, tip] of [["turn", "Last turn not reported"], ["cost", "Cost not reported"], ["tokens", "Token not reported"]] as const) {
+    for (const [key, tip] of [["turn", "Last turn not reported"], ["tokens", "Token not reported"]] as const) {
       const cluster = hostByTestId(tree.root, `detail-summary-${key}`);
       expect(cluster.props.accessible).toBe(true);
       expect(cluster.props.accessibilityLabel).toBe(tip);
@@ -3726,6 +3974,27 @@ describe("TaskDetailCards", () => {
       expect(value.props.children).toBe("—");
       expect(flat(value.props.style)).toMatchObject({ fontWeight: "500", color: tokens.foregroundMuted });
     }
+  });
+
+  it("centers the divider between two equal columns when cost is missing", async () => {
+    const card = sample("sample-done");
+    const tree = await render(details({ ...card, usage: { ...card.usage!, totalCostUsd: null } }, {}, "en"));
+    const summary = hostByTestId(tree.root, "detail-summary");
+    await act(async () => summary.props.onLayout({ nativeEvent: { layout: { width: 536, height: 40 } } }));
+    expect(texts(summary)).toEqual(["18m", "Last turn · Ended 2m ago", "316k", "Token · 38% cached"]);
+    expect(summary.findAll((node) => node.props.testID === "detail-summary-cost")).toHaveLength(0);
+    const frames = measureHostTree(summary, { width: 536, wrapText: true });
+    expect(hostChildren(summary).map((cluster) => frames.get(cluster)?.width)).toEqual([267, 267]);
+    const divider = hostByTestId(summary, "detail-summary-rule");
+    expect(frames.get(divider)!.left + frames.get(divider)!.width).toBe(268);
+  });
+
+  it("omits the cost line in usage details when it was not reported", async () => {
+    const card = sample("sample-running");
+    const tree = await render(details({ ...card, usage: { ...card.usage!, totalCostUsd: null } }));
+    const usage = hostByTestId(tree.root, "detail-usage");
+    expect(usage.findAll((node) => node.props.testID === "detail-usage-cost")).toHaveLength(0);
+    expect(texts(hostByTestId(usage, "detail-usage-turn"))).toEqual(["上一轮耗时", "18m"]);
   });
 
   it("lists the subtasks most urgent first, each with its status, time and meta line, a press showing one", async () => {
@@ -3862,16 +4131,17 @@ describe("TaskDetailCards", () => {
 
   it("merges a failed provider subagent's status into its agent's mark, off its own line", async () => {
     const base = sample("sample-done");
-    const subagent: TaskChild = { id: "sub-1", title: "RRD-10161 desktop native fatal", status: "failed", kind: "provider", subtitle: "general-purpose · Opus 5.5 · High · 189.7k tokens", subagentType: "general-purpose", provider: "claude", lane: "review", timing: sample("sample-running").children[2]!.timing };
+    const subagent: TaskChild = { id: "sub-1", title: "retry", status: "failed", kind: "provider", subtitle: "Retry · gpt-6.2-sol · medium", subagentType: "Retry", provider: "codex", lane: "review", timing: sample("sample-running").children[2]!.timing };
     const onOpen = vi.fn();
     const tree = await render(details({ ...base, children: [subagent] }, { onOpen }));
     const meta = hostByTestId(tree.root, "detail-subtask-meta-sub-1");
-    expect(texts(meta)[0]).toBe("Opus 5.5 · High · 189.7k tokens");
-    expect(icons(meta)).toEqual(["Shapes", "Hourglass"]);
+    expect(texts(meta).slice(0, 2)).toEqual(["gpt-6.2-sol", "medium"]);
+    expect(icons(meta)).toEqual(["Brain", "Hourglass"]);
+    expect(texts(hostByTestId(tree.root, "detail-subtask-session-label-sub-1"))).toEqual(["会话内"]);
     expect(meta.findAll((node) => (node.type as { name?: string }).name === "BrandMark")).toHaveLength(0);
     const mark = hostByTestId(tree.root, "detail-subtask-status-sub-1");
-    expect(mark.findByType(BrandMark).props.provider).toBe("claude");
-    expect(icons(mark)).not.toContain("Shapes");
+    expect(mark.findByType(BrandMark).props.provider).toBe("codex");
+    expect(icons(mark)).not.toContain("Bot");
     expect(mark.findAll((node) => typeof node.type === "string" && node.props.testID === "status-failed")).toHaveLength(1);
     const jump = hostByTestId(tree.root, "detail-subtask-parent-tab-sub-1");
     expect(icons(jump)).toEqual(["CornerLeftUp"]);
@@ -3931,7 +4201,7 @@ describe("TaskDetailCards", () => {
     expect(sections.map((node) => node.props.testID)).toEqual(["detail-location", "detail-prompt", "detail-activity", "detail-usage"]);
     const body = hostByTestId(tree.root, "detail-prompt-text");
     const size = Math.round(tree.root.findByType(MarkdownView).props.tokens.typography.content.size * 0.9);
-    expect(body.props.style).toMatchObject({ maxHeight: 10 * variantMetrics("document", size).bodyLineHeight, overflow: "hidden" });
+    expect(body.props.style).toMatchObject({ maxHeight: 10 * variantMetrics("document", size).bodyLineHeight, overflow: "scroll" });
     expect(texts(hostByTestId(tree.root, "detail-prompt"))).toEqual(["First prompt", "Check whether this issue is handled:", "The board\nThe sidebar\nThe sheet\nThe phone\nOne\nTwo\nThree\nFour\nFive", "Show all · 11 lines"]);
     await act(async () => hostByTestId(tree.root, "detail-prompt-more").props.onPress());
     expect(hostByTestId(tree.root, "detail-prompt-text").props.style).toBeNull();
@@ -3952,7 +4222,7 @@ describe("TaskDetailCards", () => {
     const card = { ...sample("sample-running"), title: "A generated title that runs well past five lines once the sidebar wraps it around the card" };
     const tree = await render(details(card, {}, "en"));
     // Folded before it is measured: a long title never paints open for a frame.
-    expect(flat(hostByTestId(tree.root, "detail-title-text").props.style)).toMatchObject({ maxHeight: 5 * 20, overflow: "hidden" });
+    expect(flat(hostByTestId(tree.root, "detail-title-text").props.style)).toMatchObject({ maxHeight: 5 * 20, overflow: "scroll" });
     expect(tree.root.findAll((node) => node.props.testID === "detail-title-more")).toHaveLength(0);
 
     // Measured at eight lines: the same fade and "Show all" row as the messages.
@@ -3991,8 +4261,17 @@ describe("TaskDetailCards", () => {
         const heading = () => hostByTestId(tree.root, `${id}-heading`);
         expect(heading().type).toBe("Pressable");
         expect(heading().props.accessibilityState.expanded).toBe(true);
+        const copyButton = () => hostByTestId(tree.root, `${id}-copy`);
+        const fill = () => hostByTestId(tree.root, `${id}-copy-fill`);
+        expect(flat(copyButton().props.style)).toMatchObject({ width: 28, height: 28 });
+        expect(flat(hostByTestId(tree.root, `${id}-chevron`).props.style)).toMatchObject({ width: 28, height: 28 });
+        expect(flat(fill().props.style)).toMatchObject({ width: 24, height: 24, borderRadius: 6, backgroundColor: "transparent" });
+        await act(async () => copyButton().props.onHoverIn());
+        const tokens = taskTokens(LIGHT);
+        expect(flat(fill().props.style).backgroundColor).toBe(hoverFill(tokens.card.background, tokens.foreground, true, false, "transparent"));
+        await act(async () => copyButton().props.onHoverOut());
         const stopPropagation = vi.fn();
-        await act(async () => hostByTestId(tree.root, `${id}-copy`).props.onPress({ stopPropagation }));
+        await act(async () => copyButton().props.onPress({ stopPropagation }));
         expect(stopPropagation).toHaveBeenCalledOnce();
         expect(clipboard.copyText).toHaveBeenLastCalledWith(text);
         expect(heading().props.accessibilityState.expanded).toBe(true);
@@ -4068,7 +4347,15 @@ describe("TaskDetailCards", () => {
     const press = (id: string, index: number) => act(async () => hostByTestId(tree.root, id).findByType("EnrichedMarkdownText" as never).props.onLinkPress({ nativeEvent: { url: `bc-prose://${index}` } }));
     for (const [id, path] of [["detail-prompt", "/repo/docs/spec.md"], ["detail-human", "/repo/notes.md"], ["detail-message", "/repo/docs/delivery.md"]] as const) {
       await press(id, 0);
-      expect(folder.reveal).toHaveBeenLastCalledWith({ cwd: card.location.cwd, path });
+      expect(folder.reveal).toHaveBeenLastCalledWith({ cwd: card.location.cwd, path, expectedApp: getEnhancerPreferences().fileOpenApp });
+    }
+    const previousApp = getEnhancerPreferences().fileOpenApp;
+    try {
+      await act(async () => updateEnhancerPreferences({ fileOpenApp: "zed" }));
+      await press("detail-message", 0);
+      expect(folder.reveal).toHaveBeenLastCalledWith({ cwd: card.location.cwd, path: "/repo/docs/delivery.md", expectedApp: "zed" });
+    } finally {
+      await act(async () => updateEnhancerPreferences({ fileOpenApp: previousApp }));
     }
     expect(clipboard.copyText).not.toHaveBeenCalled();
     // A web link still opens in the browser.
@@ -4257,12 +4544,23 @@ describe("TaskDetailCards", () => {
     expect(flat(byLabel(tree.root, "允许").props.style)).toMatchObject({ backgroundColor: card0.background, borderColor: card0.primaryBorder, borderWidth: 0.5 });
     expect(flat(byLabel(tree.root, "拒绝").props.style)).toMatchObject({ backgroundColor: card0.background, borderColor: taskTokens(LIGHT).danger });
     await act(async () => byLabel(tree.root, "允许").props.onHoverIn());
-    expect(flat(byLabel(tree.root, "允许").props.style).backgroundColor).toBe(card0.background);
+    expect(flat(byLabel(tree.root, "允许").props.style).backgroundColor).toBe(detailColors(taskTokens(LIGHT)).rowHover);
     await act(async () => byLabel(tree.root, "允许").props.onPress());
     expect(onPermission).toHaveBeenCalledWith(expect.objectContaining({ kind: "respond" }));
     // The phone's bar carries them instead.
     await act(async () => tree.update(details(card, { onPermission, permissionButtons: permissionButtons(card.permission!, "zh"), actions: false })));
     expect(hostByTestId(tree.root, "detail-permission").findAll((node) => node.props.testID === "detail-permission-buttons")).toEqual([]);
+  });
+
+  it("names a plan in the details by its title, as text, with View plan opening the whole plan", async () => {
+    const card = asExitPlan(sample("sample-input"));
+    const tree = await render(details(card, { onPermission: vi.fn(), permissionButtons: permissionButtons(card.permission!, "zh", true) }));
+    const block = hostByTestId(tree.root, "detail-permission");
+    expect(texts(block).slice(0, 3)).toEqual(["计划", "查看计划", "Ship the request layout"]);
+    const summary = block.find((node) => typeof node.type === "string" && node.props.children === "Ship the request layout");
+    expect(flat(summary.props.style).fontFamily).toBeUndefined();
+    await act(async () => byLabel(block, "查看计划").props.onPress({ stopPropagation: vi.fn() }));
+    expect(hostByTestId(tree.root, "task-plan-dialog").findAllByType(MarkdownView)[0]!.props.text).toContain("1. Section every request");
   });
 
   it("puts the phone's actions in a bar: stop then open while running, open last while asking", async () => {
@@ -4446,6 +4744,17 @@ describe("TaskDetailCards", () => {
     expect(onOpen).toHaveBeenLastCalledWith(parentId);
   });
 
+  it("hides Archive from a failed provider subagent's details", async () => {
+    const card: TaskCard = { ...sample("sample-child-1"), lane: "review", status: "failed", subagent: { subtitle: "Explore" } };
+    const archive = { pending: () => false, press: vi.fn() };
+    const onOpen = vi.fn();
+    const tree = await render(React.createElement(React.Fragment, null,
+      details(card, { archive, onOpen }),
+      React.createElement(DetailActionBar, { card, archive, onOpen, theme: LIGHT, language: "zh", strings: BOARD_STRINGS.zh.sidebar })));
+    expect(tree.root.findAll((node) => typeof node.type === "string" && ["detail-archive", "detail-bar-archive"].includes(node.props.testID))).toHaveLength(0);
+    expect(archive.press).not.toHaveBeenCalled();
+  });
+
   it.each([["light", LIGHT], ["dark", DARK]] as const)("uses the %s theme accent for detail open actions", async (_name, theme) => {
     const child = { ...sample("sample-child-1"), openTab: false };
     const colors = taskTokens(theme).card;
@@ -4501,7 +4810,7 @@ describe("TaskDetailCards", () => {
   it("folds a long path's middle, keeping its head and as much tail as fits", () => {
     expect(foldPath("~/code/app", 10)).toBe("~/code/app");
     // Two lines of 26 that break only after "/": the space a break leaves counts.
-    expect(foldPath("~/workspace/rrd/ideashell-system/ideashell-android/.worktrees/align-206-integration", 26)).toBe(
+    expect(foldPath("~/workspace/org/acmeshell-system/acmeshell-android/.worktrees/align-206-integration", 26)).toBe(
       "~/workspace/…/.worktrees/align-206-integration",
     );
     // A segment longer than a line runs on from the "/" before it, so "a/bbbbbbbbbb" wraps as one run.
@@ -4554,12 +4863,8 @@ describe("TaskDetailCards", () => {
       const tokens = taskTokens(LIGHT);
       expect(background).toBe(tokens.card.background);
       await act(async () => chip.props.onHoverIn());
-      expect(flat(hostByTestId(tree.root, id).props.style).backgroundColor).toBe(background);
+      expect(flat(hostByTestId(tree.root, id).props.style).backgroundColor).toBe(detailColors(tokens).rowHover);
       expect(flat(hostByTestId(tree.root, id).props.style).boxShadow).toBeUndefined();
-      await act(async () => chip.props.onPressIn());
-      expect(flat(hostByTestId(tree.root, id).props.style).backgroundColor).toBe(background);
-      expect(flat(hostByTestId(tree.root, id).props.style).boxShadow).toBeUndefined();
-      await act(async () => chip.props.onPressOut());
       await act(async () => chip.props.onHoverOut());
       expect(flat(hostByTestId(tree.root, id).props.style).backgroundColor).toBe(background);
       expect(flat(hostByTestId(tree.root, id).props.style).boxShadow).toBeUndefined();
@@ -4611,7 +4916,7 @@ describe("TaskDetailCards", () => {
 describe("overlays in the board's menu chrome", () => {
   const chromeOf = (theme: typeof LIGHT) => {
     const chrome = menuChrome(theme);
-    return { backgroundColor: chrome.background, borderColor: chrome.border, borderWidth: 1, borderRadius: 12, boxShadow: chrome.shadow };
+    return { backgroundColor: chrome.background, borderColor: chrome.edge, borderWidth: 1, borderRadius: 10, boxShadow: chrome.shadow };
   };
 
   it("draws the stop menu with the shared Linear menu", async () => {
@@ -4623,10 +4928,11 @@ describe("overlays in the board's menu chrome", () => {
       const menu = hostByTestId(tree.root, "task-card-stop-menu");
       expect(flat(menu.props.style)).toMatchObject({ position: "absolute", left: 0, top: 0, width: 220 });
       const panel = hostByTestId(menu, "menu-panel");
-      expect(flat(panel.props.style)).toMatchObject(chromeOf(theme));
+      // The menu panel's edge is its own half-point colour (`menuChrome().edge`).
+      expect(flat(panel.props.style)).toMatchObject({ ...chromeOf(theme), borderColor: menuChrome(theme).edge });
       const rows = menu.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "menuitem");
       expect(rows.map((row) => texts(row))).toEqual([["仅停止此任务"], ["连同子任务一起停止", "2"]]);
-      for (const row of rows) expect(flat(row.props.style)).toMatchObject({ height: 32, borderRadius: 6, marginHorizontal: 10 });
+      for (const row of rows) expect(flat(row.props.style)).toMatchObject({ height: 30, borderRadius: 6, marginHorizontal: 4 });
       // Leading marks: Stop's Power; the parent and child task hierarchy.
       expect(icons(rows[0]!)).toEqual(["Power"]);
       expect(icons(rows[1]!)).toEqual(["Network"]);
@@ -4636,6 +4942,32 @@ describe("overlays in the board's menu chrome", () => {
       await act(async () => tree.unmount());
       renderer = null;
     }
+  });
+
+  it.each([false, true])("offers scoped archive for a parent card (compact=%s)", async (compact) => {
+    const onArchive = vi.fn();
+    const card = { ...sample("sample-done"), children: sample("sample-running").children };
+    const tree = await render(cardElement(card, { compact, onArchive }));
+    await act(async () => byLabel(tree.root, "归档").props.onPress());
+    expect(onArchive).toHaveBeenCalledWith(card.id, "self");
+    await act(async () => byLabel(tree.root, "归档选项").props.onPress());
+    const menu = hostByTestId(tree.root, "task-card-archive-split-menu");
+    const rows = menu.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "menuitem");
+    expect(rows.map((row) => texts(row))).toEqual([["仅归档当前卡片"], ["同时归档所有子任务", "3"]]);
+    await act(async () => rows[1]!.props.onPress());
+    expect(onArchive).toHaveBeenLastCalledWith(card.id, "tree");
+  });
+
+  it.each([LIGHT, DARK])("uses the archive action color for both menu icons", async (theme) => {
+    const card = { ...sample("sample-done"), children: sample("sample-running").children };
+    const tree = await render(cardElement(card, { theme, onArchive: vi.fn() }));
+    await act(async () => byLabel(tree.root, "归档选项").props.onPress());
+    const menu = hostByTestId(tree.root, "task-card-archive-split-menu");
+    const icons = menu.findAll((node) => (node.type as unknown) === "Icon");
+    expect(icons.map((icon) => [icon.props.name, icon.props.color])).toEqual([
+      ["Archive", taskTokens(theme).card.archiveText],
+      ["Network", taskTokens(theme).card.archiveText],
+    ]);
   });
 
   it("opens the phone's stop menu in a native modal", async () => {
@@ -4935,14 +5267,13 @@ describe("formatters", () => {
     expect([12_000, 32_000_000, 32_500_000, 10_000_000].map(formatTokenTotal)).toEqual(["12k", "32M", "32.5M", "10M"]);
   });
 
-  it("shows the home directory as ~", () => {
-    expect(tildePath("/Users/dev/code/app")).toBe("~/code/app");
-    expect(tildePath("/Users/dev")).toBe("~");
-    expect(tildePath("/home/luke/src")).toBe("~/src");
-    expect(tildePath("C:\\Users\\Luke\\code\\app")).toBe("~\\code\\app");
-    expect(tildePath("/Users/devs-shared")).toBe("~");
-    expect(tildePath("/tmp/tasks-qa")).toBe("/tmp/tasks-qa");
-    expect(tildePath("/opt/Users/dev/x")).toBe("/opt/Users/dev/x");
+  it("shortens only the daemon home directory", () => {
+    expect(tildePath("/Users/dev/code/app", "/Users/dev")).toBe("~/code/app");
+    expect(tildePath("/Users/dev", "/Users/dev")).toBe("~");
+    expect(tildePath("/Users/devs-shared/x", "/Users/dev")).toBe("/Users/devs-shared/x");
+    expect(tildePath("/home/alice/src", "/home/alice")).toBe("~/src");
+    expect(tildePath("C:\\Users\\Alice\\code\\app", "c:/users/alice")).toBe("~\\code\\app");
+    expect(tildePath("/Users/dev/code/app")).toBe("/Users/dev/code/app");
   });
 
   it("summarises subtasks", () => {
@@ -4989,17 +5320,15 @@ describe("responsive task actions", () => {
     expect(actionIconOnly(120, sizes, 8)).toEqual([true, true, true]);
   });
 
-  // Allow leads the card's and the details' row but trails the phone sheet's
-  // (Deny, Allow): a narrow row gives up Deny's words first in all three.
-  it.each(["card", "phone card", "sidebar", "sheet"] as const)("keeps Allow's label after Deny folds on the %s", async (surface) => {
+  // The details surfaces keep their existing icon-folding behavior.
+  it.each(["sidebar", "sheet"] as const)("keeps Allow's label after Deny folds on the %s", async (surface) => {
     const card = sample("sample-input");
     const buttons = permissionButtons(card.permission!, "en");
     const shared = { card, theme: LIGHT, language: "en" as const, strings: BOARD_STRINGS.en.sidebar, permissionButtons: buttons, onPermission() {} };
-    const element = surface === "card" || surface === "phone card"
-      ? cardElement(card, { compact: surface === "phone card", language: "en", permissionButtons: buttons, onPermission() {} })
-      : surface === "sidebar" ? React.createElement(TaskDetailCards, { ...shared, now: NOW, touch: true }) : React.createElement(DetailActionBar, shared);
+    const element = surface === "sidebar" ? React.createElement(TaskDetailCards, { ...shared, now: NOW, touch: true }) : React.createElement(DetailActionBar, shared);
     const tree = await render(element);
-    const rowId = { card: "task-card-answer-actions", "phone card": "task-card-actions", sidebar: "detail-permission-actions", sheet: "detail-action-bar" }[surface];
+    // A tool permission's answers take their own row under the divider on a phone too.
+    const rowId = { sidebar: "detail-permission-actions", sheet: "detail-action-bar" }[surface];
     const row = () => hostByTestId(tree.root, rowId);
     const labels = () => row().findAll((node) => (node.type as unknown) === "Text" && typeof node.props.onLayout === "function");
     await act(async () => {
@@ -5046,7 +5375,7 @@ describe("responsive task actions", () => {
     expect(answers.map((node) => node.props.accessibilityLabel)).toEqual(options);
     for (const [index, answer] of answers.entries()) {
       expect(texts(answer)).toEqual([options[index]]);
-      if (surface === "card" || surface === "phone card") expect(answer.find((node) => (node.type as unknown) === "Text").props).toMatchObject({ numberOfLines: 1, ellipsizeMode: "tail" });
+      if (surface === "card" || surface === "phone card") expect(answer.find((node) => (node.type as unknown) === "Text").props.numberOfLines).toBeUndefined();
       expect(icons(answer)).toEqual([]);
       await act(async () => answer.props.onPress());
     }

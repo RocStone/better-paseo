@@ -10,6 +10,7 @@ import {
   clampWidth,
   escapeStep,
   readSidebarPreference,
+  parseSidebarPreference,
   resetSidebarPreference,
   selectionReducer,
   sidebarMode,
@@ -81,9 +82,25 @@ describe("sidebar width", () => {
     expect(tabletSidebarWidth(460, 480)).toBe(436);
   });
 
-  it.each([210, 220, 239, 240, 260, 280, 300, 319])("allows a %i pt tablet floating sidebar", (width) => {
+  it.each([240, 260, 280, 300, 319])("allows a %i pt tablet floating sidebar", (width) => {
     expect(tabletSidebarWidth(900, width)).toBe(width);
-    expect(tabletSidebarWidth(900, 209)).toBe(210);
+    expect(tabletSidebarWidth(900, 209)).toBe(240);
+  });
+  it.each(["inline", "floating"] as const)("clamps a native %s sidebar at 240 without changing desktop", (mode) => {
+    expect(sidebarWidth(2000, 200, mode, 240)).toBe(240);
+    expect(sidebarWidth(2000, 240, mode, 240)).toBe(240);
+    expect(sidebarWidth(2000, 240, mode)).toBe(260);
+  });
+  it.each(["ios", "android", "web"])("reads a saved narrow sidebar width for %s", (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    try {
+      expect(parseSidebarPreference({ open: true, width: 240, floatingWidth: 210 }))
+        .toEqual({ open: true, width: os === "web" ? 260 : 240, floatingWidth: 240 });
+      expect(parseSidebarPreference({ open: true, width: 200, floatingWidth: 200 }))
+        .toEqual({ open: true, width: os === "web" ? 260 : 240, floatingWidth: 240 });
+    } finally {
+      delete (globalThis as { __rnMockOS?: string }).__rnMockOS;
+    }
   });
   it.each(["inline", "floating"] as const)("keeps the user's width up to 800 px while there is room in %s mode", (mode) => {
     expect(sidebarWidth(2000, 380, mode)).toBe(380);
@@ -126,6 +143,17 @@ describe("sidebar selection", () => {
     expect(selectionReducer(selectionReducer(once, { type: "back" }), { type: "back" })).toEqual({ id: "a", tab: "messages", back: [] });
     // A click on a card starts over.
     expect(selectionReducer(jumped, { type: "click", id: "c" })).toEqual({ id: "c", tab: "messages", back: [] });
+  });
+
+  it("keeps the parent to go back to when a card's subtask row shows the subtask", () => {
+    const shown = run({ type: "click", id: "a" }, { type: "click", id: "child", parent: "p" });
+    expect(shown).toEqual({ id: "child", tab: "messages", back: [{ id: "p", tab: "messages" }] });
+    expect(selectionReducer(shown, { type: "click", id: "child", parent: "p" })).toBe(shown);
+    expect(escapeStep(shown, false)).toBe("back");
+    expect(selectionReducer(shown, { type: "back" })).toEqual({ id: "p", tab: "messages", back: [] });
+    // A plain click on the same subtask drops the way back; a card is never its own parent.
+    expect(selectionReducer(shown, { type: "click", id: "child" })).toEqual({ id: "child", tab: "messages", back: [] });
+    expect(run({ type: "click", id: "p", parent: "p" })).toEqual({ id: "p", tab: "messages", back: [] });
   });
 
   it("restores each page when going back, including through Esc", () => {

@@ -17,6 +17,9 @@ import { tasksAvailabilityRpc } from "../../shared/task-availability";
 import { createTaskAvailability, taskDirectoryIssue, taskIssueError, taskUpdateIssue, taskUpdateState } from "./availability";
 import { conversationSearchRpc } from "../../shared/conversation-search";
 import { searchConversationPage } from "./conversation-search";
+import { createErrorDismissals } from "./error-dismissals";
+import { tasksDismissErrorRpc, tasksErrorDismissalsRpc } from "../../shared/tasks-rpc";
+import { onHookEvent, onSessionOpen } from "../hooks";
 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const STOP_TIMEOUT_MS = 10_000;
@@ -388,6 +391,9 @@ export function registerTasksServer(
   parentOrigins: ParentOriginWatch = createParentOriginWatch(),
   unreads = createStopMarks(unreadMarksPath()),
 ): void {
+  const errorDismissals = createErrorDismissals();
+  server.handle(tasksErrorDismissalsRpc, async () => ({ entries: await errorDismissals.list() }));
+  server.handle(tasksDismissErrorRpc, ({ agentId, error }) => errorDismissals.dismiss(agentId, error));
   server.registerSettings(TASKS_SETTINGS);
   const titleSettings = registerTitleGeneration(server, (agentId, title) => renameAgent(host, agentId, title), host.available, async (agentId) => {
     const daemon = await host.connect();
@@ -400,23 +406,23 @@ export function registerTasksServer(
     }
   });
   const availability = createTaskAvailability(titleSettings, host.available, async () => (await resolveCli()) !== null, host.connect);
-  server.handle(tasksAvailabilityRpc, (input, { paseo }) => availability(paseo, input.agentIds));
+  server.handle(tasksAvailabilityRpc, (input, { paseo }) => availability(paseo, input.agentIds, input.roundId));
   server.handle(conversationSearchRpc, (input, { paseo }) => searchConversationPage(paseo, host, input));
   // A new turn means a new prompt: the agent is no longer "stopped manually", nor read.
-  server.on("agent.turn_started", async ({ agent }, context) => {
+  onHookEvent(server, "agent.turn.before", async ({ agent }, context) => {
     void subagents.ensure(context?.paseo);
     void parentOrigins.ensure(context?.paseo);
     await Promise.all([stops.clear(agent.id), reads.clear(agent.id), unreads.clear(agent.id)]);
   });
   // A session opened from storage replays its subagents without an update; read its list after.
-  server.before("agent.session_open", ({ request }, context) => {
+  onSessionOpen(server, (request, context) => {
     if (request.purpose === "interactive" && request.reason !== "create") subagents.loaded(context?.paseo, request.agentId);
   });
   // A child created now is followed from its first snapshot, before its parent can be archived.
-  server.on("agent.created", (_event, context) => {
+  onHookEvent(server, "agent.create.after", (_event, context) => {
     void parentOrigins.ensure(context?.paseo);
   });
-  server.on("agent.archived", async ({ agent, archivedAt }, context) => {
+  onHookEvent(server, "agent.archive.after", async ({ agent, archivedAt }, context) => {
     subagents.dropParent(agent.id);
     // Its survivors are detached after this hook, and read again for a while: not awaited.
     void parentOrigins.archived(context?.paseo, agent.id, archivedAt).catch((error: unknown) => {
@@ -493,22 +499,35 @@ export function registerTasksServer(
     const cli = await resolveCli();
     if (!cli) return { ok: false, error: "Paseo CLI is unavailable." };
     if (!AGENT_ID_PATTERN.test(agentId)) return { ok: false, error: "Invalid agent ID." };
-    const source = await paseo.agents.ref(agentId).refresh();
-    const { issue, archivedWorkspaceId } = await taskUpdateState(source, paseo);
+    const readState = async () => taskUpdateState(await paseo.agents.ref(agentId).refresh(), paseo);
+    const { issue, archivedWorkspaceId } = await readState();
     if (issue) {
       if (!archivedWorkspaceId) return { ok: false, error: taskIssueError(issue) };
       const daemon = await host.connect();
       if (!daemon) return { ok: false, error: "Could not reach the Paseo daemon." };
+      let recoveryError: string | null = null;
       try {
         if (!daemon.inspectWorkspaceRecovery || !daemon.restoreWorkspace) return { ok: false, error: "This Paseo cannot restore workspaces." };
         const recovery = await daemon.inspectWorkspaceRecovery(archivedWorkspaceId);
-        if (recovery.kind === "unavailable") return { ok: false, error: recovery.message };
-        if (recovery.action !== "unarchive") return { ok: false, error: taskIssueError(issue) };
-        await daemon.restoreWorkspace(archivedWorkspaceId);
+        if (recovery.kind === "unavailable") {
+          recoveryError = recovery.message;
+        } else {
+          if (issue.code === "directory_missing" && recovery.action !== "restore") return { ok: false, error: taskIssueError(issue) };
+          try {
+            await daemon.restoreWorkspace(archivedWorkspaceId);
+          } catch (error) {
+            recoveryError = error instanceof Error ? error.message : String(error);
+          }
+        }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       } finally {
         await daemon.close().catch(() => {});
+      }
+      if (recoveryError !== null) {
+        // Another Unarchive may have restored the same workspace.
+        const current = await readState().catch(() => null);
+        if (!current || current.issue) return { ok: false, error: recoveryError };
       }
     }
     return await unarchiveAgent(cli, agentId);

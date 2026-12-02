@@ -6,11 +6,12 @@
  */
 import { useEffect, useRef } from "react";
 import { Animated, Platform, Pressable, StyleSheet, Text } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ExtendedThemeTokens } from "../../components/theme-tokens";
 import { radiusV2, space } from "../../components/theme-tokens";
 import { unselectable } from "../../components/selection";
 import { floatShadow } from "../../ui/tokens/float";
+import { edgeTone, floatEdge } from "../../ui/edge";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { easing } from "../../ui/tokens/motion";
 import { useEnhancerPreferences } from "../../preferences";
@@ -65,8 +66,7 @@ export function BackToLatestPill({ lines, onPress, tokens }: {
         onPress={onPress}
         style={({ pressed }) => [styles.pill, Platform.OS === "web" && styles.pointer, {
           backgroundColor: pressed ? tokens.v2.surface2 : tokens.surface0,
-          borderColor: tokens.v2.border,
-          boxShadow: floatShadow(tokens),
+          ...floatEdge(edgeTone(tokens.v2.border, tokens.foreground, tokens.isDark), floatShadow(tokens)),
         }]}
       >
         <Icon name="ArrowDown" size={14} color={tokens.accent} />
@@ -88,7 +88,6 @@ const styles = StyleSheet.create({
     height: 32,
     paddingHorizontal: space.md,
     borderRadius: radiusV2.pill,
-    borderWidth: 1,
   },
   pointer: { cursor: "pointer" } as object,
   text: { fontSize: 12, fontVariant: ["tabular-nums"] },

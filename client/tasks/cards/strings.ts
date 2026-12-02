@@ -1,5 +1,6 @@
 import type { TasksLanguage } from "../i18n";
-import type { StatusKind, WorkspaceKind } from "../model";
+import type { PermissionKind, StatusKind, TaskPermission, WorkspaceKind } from "../model";
+import { foldStrings } from "./fold-strings";
 
 /** The cards' own words; Chinese follows the prototype. */
 const en = {
@@ -11,6 +12,7 @@ const en = {
     unsupported: "This request cannot be answered reliably through the host form protocol. No answer will be submitted here.",
     codexComma: "Codex synchronous multi-select answers cannot contain commas: the host would split your custom answer.",
     failed: (error: string) => `Could not send answer: ${error}`,
+    context: "Agent note", contextLoading: "Reading the agent's note", contextError: "Couldn't read the agent's note", contextRetry: "Retry", copyContext: "Copy agent note",
   },
   searchHits: {
     fields: { title: "Title", prompt: "First message", conversation: "Conversation", pr: "PR", label: "Label", branch: "Branch", folder: "Folder", project: "Project", workspace: "Workspace", path: "Path", model: "Model ID", id: "Task ID" },
@@ -29,6 +31,10 @@ const en = {
   },
   openInWorkspace: "Open in workspace",
   awaitingAnswer: "Awaiting answer",
+  awaitingApproval: "Awaiting approval",
+  awaitingReview: "Awaiting review",
+  planRequest: "Plan",
+  viewPlan: "View plan",
   openTab: "Open",
   stop: "Stop",
   stopChildren: "Stop subtasks",
@@ -36,6 +42,9 @@ const en = {
   confirmStopAll: "Stop all",
   stopOptions: "Stop options",
   stopOnlyThis: "Stop only this task",
+  archiveOptions: "Archive options",
+  archiveOnly: "Archive only this task",
+  archiveWithChildren: "Archive with subtasks",
   stopWithChildren: "Stop with subtasks",
   markRead: "Mark as read",
   markUnread: "Keep unread",
@@ -47,6 +56,8 @@ const en = {
   undoTitle: "Restore previous title",
   generateTitle: "Generate title",
   dismissTitleError: "Dismiss title update message",
+  dismissTaskError: "Dismiss error message",
+  dismissTaskErrorFailed: "Could not dismiss error message",
   autoTitleFailed: (error: string) => `Title update: ${error}`,
   titleLabel: "Title",
   saveTitle: "Save",
@@ -188,10 +199,7 @@ const en = {
       turnOpenTip: (value: string) => `Last turn ${value}, not reported`,
       costShort: "Total",
       costWide: "Cost · Total",
-      costMissingShort: "Cost not reported",
-      costMissingWide: "Cost · Not reported",
       costTip: (value: string) => `Cost ${value}, total`,
-      costMissingTip: "Cost not reported",
       tokenShort: "Token",
       tokenWide: (detail: string) => `Token · ${detail}`,
       tokenMissingShort: "Token not reported",
@@ -212,8 +220,8 @@ const en = {
     moreRequests: (count: number) => `${count} more`,
     failedTitle: "Run failed",
     stoppedTitle: "Stopped manually",
-    showAll: (lines: number) => `Show all · ${lines} lines`,
-    showLess: "Show less",
+    showAll: foldStrings("en").showAll,
+    showLess: foldStrings("en").showLess,
     copyError: "Copy error",
     copy: "Copy",
     openLink: "Open link",
@@ -273,6 +281,7 @@ const zh: CardStrings = {
     unsupported: "宿主表单协议无法可靠表达此请求，当前弹窗不会提交答案。",
     codexComma: "Codex 同步多选的自定义回答不能包含逗号，宿主会将回答拆分。",
     failed: (error) => `发送回答失败：${error}`,
+    context: "Agent 说明", contextLoading: "正在读取 Agent 说明", contextError: "没能读取 Agent 说明", contextRetry: "重试", copyContext: "复制 Agent 说明",
   },
   searchHits: {
     fields: { title: "标题", prompt: "首条消息", conversation: "会话内容", pr: "PR", label: "标签", branch: "分支", folder: "文件夹", project: "项目", workspace: "工作区", path: "路径", model: "模型 ID", id: "任务 ID" },
@@ -291,6 +300,10 @@ const zh: CardStrings = {
   },
   openInWorkspace: "在工作区中打开",
   awaitingAnswer: "待回答",
+  awaitingApproval: "待授权",
+  awaitingReview: "待确认",
+  planRequest: "计划",
+  viewPlan: "查看计划",
   openTab: "打开",
   stop: "停止",
   stopChildren: "停止子任务",
@@ -298,6 +311,9 @@ const zh: CardStrings = {
   confirmStopAll: "确认停止全部",
   stopOptions: "停止选项",
   stopOnlyThis: "仅停止此任务",
+  archiveOptions: "归档选项",
+  archiveOnly: "仅归档当前卡片",
+  archiveWithChildren: "同时归档所有子任务",
   stopWithChildren: "连同子任务一起停止",
   markRead: "标为已读",
   markUnread: "保持未读",
@@ -309,6 +325,8 @@ const zh: CardStrings = {
   undoTitle: "恢复原标题",
   generateTitle: "生成标题",
   dismissTitleError: "关闭标题更新提示",
+  dismissTaskError: "关闭错误提示",
+  dismissTaskErrorFailed: "关闭错误提示失败",
   autoTitleFailed: (error) => `标题更新：${error}`,
   titleLabel: "标题",
   saveTitle: "保存",
@@ -437,10 +455,7 @@ const zh: CardStrings = {
       turnOpenTip: (value) => `上一轮耗时 ${value}，未上报`,
       costShort: "累计",
       costWide: "费用 · 累计",
-      costMissingShort: "费用未上报",
-      costMissingWide: "费用 · 未上报",
       costTip: (value) => `费用 ${value}，累计`,
-      costMissingTip: "费用未上报",
       tokenShort: "Token",
       tokenWide: (detail) => `Token · ${detail}`,
       tokenMissingShort: "Token 未上报",
@@ -461,8 +476,8 @@ const zh: CardStrings = {
     moreRequests: (count) => `还有 ${count} 个请求`,
     failedTitle: "运行失败",
     stoppedTitle: "已手动停止",
-    showAll: (lines) => `展开全部 · 共 ${lines} 行`,
-    showLess: "收起",
+    showAll: foldStrings("zh").showAll,
+    showLess: foldStrings("zh").showLess,
     copyError: "复制错误",
     copy: "复制",
     openLink: "打开链接",
@@ -526,4 +541,25 @@ export function subtaskSummary(children: readonly { status: StatusKind }[], lang
     .map((kind) => `${counts.get(kind)} ${strings.status[kind]}`)
     .join(" · ");
   return strings.subtasks(children.length, parts);
+}
+
+/**
+ * What a waiting request's divider says it waits for: a question, or an
+ * unknown request answered in the tab, waits for an answer; a plan for its
+ * review (Implement or Reject); a tool or a mode change for approval.
+ */
+export function requestDividerLabel(kind: PermissionKind, strings: CardStrings): string {
+  if (kind === "question" || kind === "other") return strings.awaitingAnswer;
+  if (kind === "plan") return strings.awaitingReview;
+  return strings.awaitingApproval;
+}
+
+/**
+ * A request's title as the card and the details show it. A plan arrives
+ * named after its tool (Claude's "ExitPlanMode", Codex's "Plan"), which says
+ * nothing in either language, so it reads as the plan it is.
+ */
+export function requestTitle(permission: Pick<TaskPermission, "kind" | "title">, strings: CardStrings): string {
+  if (permission.kind === "plan" && (permission.title === "ExitPlanMode" || permission.title === "Plan")) return strings.planRequest;
+  return permission.title;
 }

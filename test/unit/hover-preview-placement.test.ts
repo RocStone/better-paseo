@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => import("./helpers/rn-mock"));
-import { bindPreviewPointer, dropSelectionIn, linesFit, openOptionExpansion, optionTextClipped, openPreviewLayer, openToolbarDetailsLayer, PREVIEW_GROW, scrollsWithin } from "../../client/web";
+import { bindPreviewPointer, dropSelectionIn, linesFit, openOptionExpansion, optionTextClipped, openPreviewLayer, openToolbarDetailsLayer, pinTooltipLayer, PREVIEW_GROW, scrollsWithin } from "../../client/web";
 import { DESKTOP_OVERLAY } from "../../client/ui/tokens/motion";
 
 /** The system's reduce-motion setting and the anchor row's top, for the next `layer`. */
 let reduceMotion = false;
 let anchorTop = 100;
+/** How tall the panel is drawn, for the next `layer` and as its content changes. */
+let panelHeight = 360;
 beforeEach(() => { (globalThis as { __rnMockOS?: string }).__rnMockOS = "web"; });
 afterEach(() => {
   delete (globalThis as { __rnMockOS?: string }).__rnMockOS;
   reduceMotion = false;
   anchorTop = 100;
+  panelHeight = 360;
 });
 
 /** A node under the panel, in the timeline. */
@@ -159,8 +162,9 @@ function layer(contentLeft: number, contentWidth: number, viewportWidth = 1600, 
     style: {} as Record<string, string>, scrollHeight: 1200,
     ownerDocument: { defaultView: view, addEventListener: vi.fn(), removeEventListener: vi.fn() },
     setAttribute: vi.fn(), showPopover: vi.fn(), hidePopover: vi.fn(), contains: (node: unknown) => node !== OUTSIDE,
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
     querySelector: vi.fn((selector: string) => selector.includes("hover-preview-body") ? body : closeButton),
-    getBoundingClientRect: (): Record<string, number> => ({ left: contentLeft, top: anchorTop + 32, width: contentWidth, height: 360 }),
+    getBoundingClientRect: (): Record<string, number> => ({ left: contentLeft, top: anchorTop + 32, width: contentWidth, height: panelHeight }),
     animate: vi.fn(),
   };
   const close = vi.fn();
@@ -168,6 +172,44 @@ function layer(contentLeft: number, contentWidth: number, viewportWidth = 1600, 
   return { panel, anchor, view, viewport, body, closeButton, close, release,
     resize: () => resized(), mutate: () => mutated(), disconnectResize, disconnectMutation };
 }
+
+describe("pinTooltipLayer", () => {
+  it("keeps a name tooltip on the top layer and follows its button", () => {
+    const view = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    let top = 40;
+    const panel = {
+      ownerDocument: { defaultView: view },
+      style: { cssText: "top: 100%;" } as { cssText: string } & Record<string, string>,
+      getAttribute: () => null,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+      showPopover: vi.fn(),
+      hidePopover: vi.fn(),
+      matches: () => true,
+      getBoundingClientRect: () => ({ left: 200, top, width: 240, height: 26 }),
+    };
+    const anchor = { getBoundingClientRect: () => ({ left: 400, top: top - 28, bottom: top - 4 }) };
+    const release = pinTooltipLayer(panel, anchor);
+    expect(panel.showPopover).toHaveBeenCalledOnce();
+    expect(panel.style.position).toBe("fixed");
+    expect(panel.style.left).toBe("200px");
+    expect(panel.style.top).toBe("40px");
+    top = 80;
+    const onScroll = view.addEventListener.mock.calls.find((call) => call[0] === "scroll")?.[1] as () => void;
+    onScroll();
+    expect(panel.style.top).toBe("80px");
+    release();
+    expect(panel.hidePopover).toHaveBeenCalledOnce();
+    expect(panel.style.cssText).toBe("top: 100%;");
+  });
+
+  it("leaves the tooltip where it was drawn when the page cannot open a popover", () => {
+    const panel = { style: { cssText: "top: 100%;" }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) };
+    expect(pinTooltipLayer(panel, { getBoundingClientRect: () => ({ left: 0, top: 0 }) })).toBeTypeOf("function");
+    expect(panel.style.cssText).toBe("top: 100%;");
+    expect(pinTooltipLayer(null, null)()).toBeUndefined();
+  });
+});
 
 describe("hover preview content bounds", () => {
   it.each([24, 716])("uses the whole content column for a %s px anchor", (anchorWidth) => {
@@ -279,6 +321,42 @@ describe("hover preview and timeline scrolls", () => {
     listener(panel.ownerDocument, "keydown")({ key: "PageDown", target: OUTSIDE });
     listener(view, "scroll")({ target: OUTSIDE });
     expect(close).toHaveBeenCalledOnce();
+    release();
+  });
+});
+
+describe("hover preview above its row", () => {
+  it("keeps its top under the pointer while its content changes height", () => {
+    anchorTop = 800;
+    const { panel, resize, release } = layer(200, 700);
+    expect(panel.style.top).toBe("434px");
+    listener(panel, "mouseenter")({});
+    // A translation shortens the text: the panel keeps its top, so the
+    // toolbar stays under the pointer and the pointer stays in the panel.
+    panelHeight = 120;
+    resize();
+    expect(panel.style.top).toBe("434px");
+    expect(panel.style.maxHeight).toBe("360px");
+    // Longer text runs down to the row and scrolls there.
+    panelHeight = 600;
+    resize();
+    expect(panel.style.top).toBe("434px");
+    expect(panel.style.maxHeight).toBe("360px");
+    // Once the pointer has left, it hangs from its row again.
+    panelHeight = 120;
+    listener(panel, "mouseleave")({});
+    expect(panel.style.top).toBe("674px");
+    release();
+    expect(panel.removeEventListener).toHaveBeenCalledWith("mouseenter", expect.any(Function));
+    expect(panel.removeEventListener).toHaveBeenCalledWith("mouseleave", expect.any(Function));
+  });
+
+  it("follows its row as before while the pointer is elsewhere", () => {
+    anchorTop = 800;
+    const { panel, resize, release } = layer(200, 700);
+    panelHeight = 120;
+    resize();
+    expect(panel.style.top).toBe("674px");
     release();
   });
 });

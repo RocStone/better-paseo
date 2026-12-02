@@ -1,14 +1,17 @@
 import { useCallback, useSyncExternalStore } from "react";
-import type { DetailsApi, DetailsForm, DetailsState, Detent } from "./contracts";
+import type { DetailsApi, DetailsForm, DetailsFrame, DetailsState, Detent } from "./contracts";
+import type { PreviewMemory } from "../ui/preview-memory";
 import { getBlock, getBlockList } from "./block-registry";
 import { orderBlocks } from "./navigation";
 
 export const MARKER_LINGER_MS = 1200;
 
-const CLOSED: DetailsState = { openId: null, form: "drawer", detent: "fit", fullscreen: false, lingerId: null };
+const NO_FRAMES: readonly DetailsFrame[] = [];
+const CLOSED: DetailsState = { openId: null, independent: false, form: "drawer", detent: "fit", fullscreen: false, lingerId: null, docked: false, back: NO_FRAMES, restored: null };
 
 interface AgentDetailsStore {
   state: DetailsState;
+  pendingOpen: object | null;
   lingerUntil: number;
   lingerTimer: ReturnType<typeof setTimeout> | null;
   navigableOverrides: Map<string, boolean>;
@@ -23,6 +26,7 @@ function storeFor(agentId: string): AgentDetailsStore {
   if (!store) {
     store = {
       state: CLOSED,
+      pendingOpen: null,
       lingerUntil: 0,
       lingerTimer: null,
       navigableOverrides: new Map(),
@@ -49,8 +53,8 @@ function updateState(agentId: string, next: DetailsState, nextLingerUntil: numbe
   const previousUntil = store.lingerUntil;
   if (
     previous.openId === next.openId && previous.form === next.form && previous.detent === next.detent &&
-    previous.fullscreen === next.fullscreen && previous.lingerId === next.lingerId &&
-    previousUntil === nextLingerUntil
+    previous.fullscreen === next.fullscreen && previous.lingerId === next.lingerId && previous.independent === next.independent && previous.docked === next.docked &&
+    previous.back === next.back && previous.restored === next.restored && previousUntil === nextLingerUntil
   ) return;
 
   store.state = next;
@@ -80,7 +84,7 @@ function scheduleLinger(agentId: string, id: string, until: number): void {
   store.lingerTimer = setTimeout(() => {
     store.lingerTimer = null;
     if (store.state.lingerId !== id) return;
-    updateState(agentId, { ...store.state, lingerId: null }, 0);
+    updateState(agentId, { ...store.state, lingerId: null, independent: store.state.openId !== null && store.state.independent }, 0);
   }, Math.max(0, until - Date.now()));
 }
 
@@ -103,16 +107,49 @@ function step(agentId: string, direction: -1 | 1): void {
   if (target) detailsApi.open(agentId, target.id);
 }
 
+function frameOf(state: DetailsState, id: string): DetailsFrame {
+  return { id, independent: state.independent, detent: state.detent, fullscreen: state.fullscreen, docked: state.docked === true, memory: null };
+}
+
+/**
+ * The shell records a stacked view's scroll and wrap as it lets go of it
+ * (the scroll reaches its memory only while it is drawn).
+ */
+export function keepFrameMemory(agentId: string, id: string, memory: PreviewMemory | null): boolean {
+  const frame = stores.get(agentId)?.state.back?.find((candidate) => candidate.id === id);
+  if (!frame) return false;
+  // A view never scrolled reports "on the newest output" at offset 0: it comes back at its top.
+  frame.memory = memory && { ...memory, tail: memory.tail && memory.offset > 0 };
+  return true;
+}
+
+/** A block read may open the panel only while it is the latest open or close action. */
+export function beginDetailsOpen(agentId: string): () => boolean {
+  const store = storeFor(agentId);
+  const request = {};
+  store.pendingOpen = request;
+  return () => {
+    if (store.pendingOpen !== request) return false;
+    store.pendingOpen = null;
+    return true;
+  };
+}
+
 export const detailsApi: DetailsApi = {
   open(agentId, id, options) {
     const store = storeFor(agentId);
+    store.pendingOpen = null;
     const previous = store.state;
     setNavigationOverride(agentId, id, options?.navigable);
+    // A docked panel stays docked while it steps to other blocks; a fresh open without a form does not dock.
+    const docked = options?.form !== undefined ? options.form === "side" : previous.openId !== null && previous.docked === true;
 
     if (previous.openId === id) {
       updateState(agentId, {
         ...previous,
+        independent: options?.independent ?? previous.independent,
         form: options?.form ?? previous.form,
+        docked,
         detent: options?.detent ?? previous.detent,
       }, store.lingerUntil);
       return;
@@ -131,25 +168,74 @@ export const detailsApi: DetailsApi = {
       clearLingerTimer(store);
     }
 
+    // A link inside the panel keeps the view it opened over; any other open starts afresh.
+    // Opening a view already on the stack returns to it rather than stacking it twice.
+    const frames = previous.back ?? NO_FRAMES;
+    const stacked = frames.findIndex((frame) => frame.id === id);
+    const push = options?.push === true && previous.openId !== null;
+    const back = stacked >= 0 ? frames.slice(0, stacked)
+      : push ? [...frames, frameOf(previous, previous.openId!)] : NO_FRAMES;
+
     updateState(agentId, {
       ...previous,
       openId: id,
+      independent: options?.independent ?? (push ? previous.independent : false),
       form: options?.form ?? previous.form,
+      docked,
       detent: options?.detent ?? (previous.openId === null ? "fit" : previous.detent),
       fullscreen: previous.openId === null ? false : previous.fullscreen,
       lingerId,
+      back,
+      restored: null,
     }, lingerUntil);
     if (replaceLinger && lingerId !== null) scheduleLinger(agentId, lingerId, lingerUntil);
     if (previous.openId !== id) getBlock(agentId, id)?.onOpen?.();
   },
 
-  close(agentId) {
+  close(agentId, options) {
     const store = storeFor(agentId);
+    store.pendingOpen = null;
     const previous = store.state;
     if (previous.openId === null) return;
+    if (options?.clearMarker) {
+      clearLingerTimer(store);
+      updateState(agentId, { ...previous, openId: null, lingerId: null, back: NO_FRAMES, restored: null }, 0);
+      if (previous.independent) {
+        store.lingerTimer = setTimeout(() => {
+          store.lingerTimer = null;
+          if (store.state.openId === null) updateState(agentId, { ...store.state, independent: false }, 0);
+        }, MARKER_LINGER_MS);
+      }
+      return;
+    }
     const lingerUntil = Date.now() + MARKER_LINGER_MS;
-    updateState(agentId, { ...previous, openId: null, lingerId: previous.openId }, lingerUntil);
+    updateState(agentId, { ...previous, openId: null, lingerId: previous.openId, back: NO_FRAMES, restored: null }, lingerUntil);
     scheduleLinger(agentId, previous.openId, lingerUntil);
+  },
+
+  back(agentId) {
+    const store = storeFor(agentId);
+    const previous = store.state;
+    // A view whose block has gone since cannot be drawn: return past it.
+    const frames = (previous.back ?? NO_FRAMES).filter((candidate) => getBlock(agentId, candidate.id) !== null);
+    const frame = frames[frames.length - 1];
+    if (previous.openId === null || !frame) return false;
+    store.pendingOpen = null;
+    const lingerUntil = Date.now() + MARKER_LINGER_MS;
+    updateState(agentId, {
+      ...previous,
+      openId: frame.id,
+      independent: frame.independent,
+      detent: frame.detent,
+      fullscreen: frame.fullscreen,
+      docked: frame.docked,
+      lingerId: previous.openId,
+      back: frames.slice(0, -1),
+      restored: { id: frame.id, memory: frame.memory },
+    }, lingerUntil);
+    scheduleLinger(agentId, previous.openId, lingerUntil);
+    getBlock(agentId, frame.id)?.onOpen?.();
+    return true;
   },
 
   step,
@@ -169,6 +255,16 @@ export const detailsApi: DetailsApi = {
     updateState(agentId, { ...store.state, form }, store.lingerUntil);
   },
 };
+
+/** The agent's details state, read once without subscribing (a press handler's). */
+export function readDetails(agentId: string): DetailsState {
+  return stores.get(agentId)?.state ?? CLOSED;
+}
+
+/** Do not close a different block opened by the same outside click. */
+export function closeDetailsIfCurrent(agentId: string, id: string): void {
+  if (stores.get(agentId)?.state.openId === id) detailsApi.close(agentId, { clearMarker: true });
+}
 
 function subscribeDetails(agentId: string, listener: () => void): () => void {
   const listeners = storeFor(agentId).listeners;
@@ -193,6 +289,13 @@ function subscribeMarker(agentId: string, id: string, listener: () => void): () 
 export function useDetails(agentId: string): DetailsState {
   const subscribe = useCallback((listener: () => void) => subscribeDetails(agentId, listener), [agentId]);
   const snapshot = useCallback(() => stores.get(agentId)?.state ?? CLOSED, [agentId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Subscribe only to whether an explicitly opened panel needs a host. */
+export function useIndependentDetails(agentId: string): boolean {
+  const subscribe = useCallback((listener: () => void) => subscribeDetails(agentId, listener), [agentId]);
+  const snapshot = useCallback(() => stores.get(agentId)?.state.independent ?? false, [agentId]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
