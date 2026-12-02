@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import * as pluginClient from "@getpaseo/plugin/client";
 import type { PaseoApi } from "@getpaseo/client";
+import type { DoneWindow } from "../../../shared/tasks-settings";
 import { LANE_ORDER, type BoardCounts, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskLabel } from "../model";
-import { laneCompare, remoteTasksSnapshot, setRemoteArchivedLane, subscribeRemoteTasks, type TasksHandle, type TasksOptions, type TasksRefreshResult, type WorkspaceOption } from "./index";
+import { AGENT_HOST } from "./agent-host";
+import { laneCompare, remoteTasksSnapshot, setRemoteArchivedLane, setRemoteHistoryWindow, subscribeRemoteTasks, type TasksHandle, type TasksOptions, type TasksRefreshResult, type WorkspaceOption } from "./index";
 
 /**
  * One board for every connected Paseo host.
@@ -120,10 +122,13 @@ export function useBoardHosts(own: { id: string; label: string }): BoardHosts {
   return useMemo(() => {
     const next = boardHosts(own, hosts, (serverId) => hostApi(serverId));
     const was = last.current;
-    const same = was !== null && JSON.stringify([was.multi, was.all, was.away]) === JSON.stringify([next.multi, next.all, next.away])
-      && was.remotes.length === next.remotes.length
+    const sameRemotes = was !== null && was.remotes.length === next.remotes.length
       && was.remotes.every((host, index) => host.id === next.remotes[index]!.id && host.label === next.remotes[index]!.label && host.api === next.remotes[index]!.api);
-    if (!same) last.current = next;
+    const same = sameRemotes && JSON.stringify([was.multi, was.all, was.away]) === JSON.stringify([next.multi, next.all, next.away]);
+    // Another host going away or coming back keeps the hosts still read as
+    // they were: a new list would let go of their subscriptions, and a store
+    // with none left drops its cards and reads them all again.
+    if (!same) last.current = sameRemotes ? { ...next, remotes: was.remotes } : next;
     return last.current!;
   }, [own.id, own.label, hosts]);
 }
@@ -140,17 +145,45 @@ const NO_REMOTE_TASKS: readonly RemoteTasks[] = [];
  * Subscribes to each remote host's store as `useTasks` does to the board's
  * own, and returns their snapshots: the same array while none changed.
  */
-export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOptions): readonly RemoteTasks[] {
+export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOptions, beforeRelease?: (api: PaseoApi) => void): readonly RemoteTasks[] {
   const archived = options.includeDone && options.includeArchived === true;
   useLayoutEffect(() => {
     for (const host of remotes) setRemoteArchivedLane(host.api, archived);
   }, [remotes, archived]);
+  // Each remote store scans its host's history over the board's window, as `useTasks` has the own store do.
+  // Only a host that joins, leaves or gets a new window is told, so a change elsewhere restarts no scan.
+  const windowOwner = useMemo(() => ({}), []);
+  const windows = useRef(new Map<PaseoApi, DoneWindow | undefined>());
+  useLayoutEffect(() => {
+    const window = options.includeDone ? options.doneWindow : undefined;
+    const present = new Set(remotes.map((host) => host.api));
+    for (const api of [...windows.current.keys()]) {
+      if (present.has(api)) continue;
+      setRemoteHistoryWindow(api, windowOwner, undefined);
+      windows.current.delete(api);
+    }
+    for (const host of remotes) {
+      if (windows.current.has(host.api) && windows.current.get(host.api) === window) continue;
+      setRemoteHistoryWindow(host.api, windowOwner, window);
+      windows.current.set(host.api, window);
+    }
+  }, [remotes, windowOwner, options.doneWindow, options.includeDone]);
+  useLayoutEffect(() => () => {
+    for (const api of windows.current.keys()) setRemoteHistoryWindow(api, windowOwner, undefined);
+    windows.current.clear();
+  }, [windowOwner]);
   const subscribe = useMemo(() => (listener: () => void) => {
     const releases = remotes.map((host) => subscribeRemoteTasks(host.api, listener, options.includeDone));
     return () => {
-      for (const release of releases) release();
+      // Let go after the next subscription took hold: React swaps them in one
+      // pass, and a host in both would otherwise drop to no consumer, which
+      // clears its store and reads every list again.
+      queueMicrotask(() => {
+        for (const host of remotes) beforeRelease?.(host.api);
+        for (const release of releases) release();
+      });
     };
-  }, [remotes, options.includeDone]);
+  }, [remotes, options.includeDone, beforeRelease]);
   const last = useRef<readonly RemoteTasks[]>(NO_REMOTE_TASKS);
   const getSnapshot = useMemo(() => () => {
     if (remotes.length === 0) return NO_REMOTE_TASKS;
@@ -231,6 +264,7 @@ function laneOf(own: LaneModel, others: readonly LaneModel[], cards: TaskCard[],
     cards: resort ? cards.sort(laneCompare(own.id)) : cards,
     hasMore: own.hasMore || others.some((lane) => lane.hasMore),
     loading: own.loading || others.some((lane) => lane.loading),
+    initialLoading: own.initialLoading === true || others.some((lane) => lane.initialLoading === true),
   };
 }
 
@@ -307,14 +341,17 @@ export function mergeHostTasks(own: TasksHandle, hosts: BoardHosts, remotes: rea
   for (const lane of LANE_ORDER) {
     const cards = own.lanes[lane].cards.map((card) => stampCard(card, ownHost));
     let added = false;
+    const others: LaneModel[] = [];
     for (const remote of remotes) {
       const host = taskHost(remote.host.id, remote.host.label, true);
-      for (const card of remote.tasks.lanes[lane].cards) {
+      const other = remote.tasks.lanes[lane];
+      others.push(other);
+      for (const card of other.cards) {
         cards.push(stampCard(card, host));
         added = true;
       }
     }
-    lanes[lane] = laneOf(own.lanes[lane], remotes.map((remote) => remote.tasks.lanes[lane]), cards, added);
+    lanes[lane] = laneOf(own.lanes[lane], others, cards, added);
   }
   const byId = new Map<string, TaskCard>();
   for (const [id, card] of own.byId) byId.set(id, stampCard(card, ownHost));
@@ -396,16 +433,13 @@ export function routedPaseo(own: PaseoApi, route: (agentId: string) => PaseoApi 
   const agents = new Proxy(own.agents, {
     get: (target, key) => (key === "ref" ? ref : Reflect.get(target, key, target)),
   });
+  const hostOf = (agentId: string) => route(agentId);
   return new Proxy(own, {
-    get: (target, key) => (key === "agents" ? agents : Reflect.get(target, key, target)),
+    get: (target, key) => (key === "agents" ? agents : key === AGENT_HOST ? hostOf : Reflect.get(target, key, target)),
   });
 }
 
 // --- Read failures -----------------------------------------------------------
-
-/** How long after a remote host's task read fails the board reads it again; each failure doubles it, to `REMOTE_RETRY_MAX_MS`. */
-export const REMOTE_RETRY_MS = 5_000;
-export const REMOTE_RETRY_MAX_MS = 60_000;
 
 /** An online host whose tasks the board could not read: its cards may be missing or out of date. */
 export interface FailedHost {
@@ -415,97 +449,26 @@ export interface FailedHost {
 
 const NO_FAILED: readonly FailedHost[] = [];
 
-interface FailureWatch {
-  label: string;
-  delay: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  retrying: boolean;
-}
-
 /**
  * The remote hosts whose task subscription or read failed while they stay
  * online, for the host notice: the merged handle carries only the board's
  * own error, and `BoardHosts.away` only connection states.
  *
- * A failed host's store is read again (`refresh`) after `REMOTE_RETRY_MS`,
- * then at doubling intervals. A refresh clears the store's error as it
- * starts, so a host stays listed until a retry lands, and the notice does
- * not blink with each attempt. A host whose error clears otherwise (the
- * board's own refresh) leaves the list; one that goes offline leaves it to
- * the away notice.
+ * It follows each host's store error and nothing else: the store reads a
+ * lost list again by itself (`LIST_RECOVERY_DELAYS_MS`), and a second retry
+ * here would read the host twice. A recovery's refresh clears the error as
+ * it starts, so the line leaves while a retry runs, and comes back if it fails.
+ * The same array while the failed hosts hold.
  */
 export function useRemoteReadFailures(remotes: readonly RemoteTasks[]): readonly FailedHost[] {
-  const [failed, setFailed] = useState<readonly FailedHost[]>(NO_FAILED);
-  const latest = useRef(remotes);
-  latest.current = remotes;
-  const control = useMemo(() => {
-    const watches = new Map<string, FailureWatch>();
-    let live = true;
-    const publish = () => {
-      if (!live) return;
-      const next = [...watches].map(([id, watch]) => ({ id, label: watch.label }));
-      setFailed((was) => (was.length === next.length && was.every((host, index) => host.id === next[index]!.id && host.label === next[index]!.label) ? was : next.length ? next : NO_FAILED));
-    };
-    const drop = (id: string, watch: FailureWatch) => {
-      if (watch.timer !== null) clearTimeout(watch.timer);
-      watches.delete(id);
-    };
-    const schedule = (id: string, watch: FailureWatch) => {
-      watch.timer = setTimeout(() => retry(id, watch), watch.delay);
-      watch.delay = Math.min(watch.delay * 2, REMOTE_RETRY_MAX_MS);
-    };
-    const retry = (id: string, watch: FailureWatch) => {
-      watch.timer = null;
-      const remote = latest.current.find((entry) => entry.host.id === id);
-      if (!remote || watches.get(id) !== watch) return;
-      watch.retrying = true;
-      void remote.tasks.refresh().catch((): TasksRefreshResult => "failed").then((result) => {
-        if (!live || watches.get(id) !== watch) return;
-        watch.retrying = false;
-        // The result, not the last drawn snapshot, says how the retry went: the
-        // store may have set its error again before the board drew it.
-        const error = latest.current.find((entry) => entry.host.id === id)?.tasks.error ?? null;
-        if (result === "failed" || (result === "done" && error !== null)) {
-          if (watch.timer === null) schedule(id, watch);
-        } else if (result === "done") {
-          drop(id, watch);
-          publish();
-        } else {
-          reconcile();
-        }
-      });
-    };
-    const reconcile = () => {
-      live = true;
-      const present = new Set(latest.current.map((remote) => remote.host.id));
-      for (const [id, watch] of [...watches]) if (!present.has(id)) drop(id, watch);
-      for (const remote of latest.current) {
-        const id = remote.host.id;
-        const watch = watches.get(id);
-        if (remote.tasks.error !== null) {
-          if (!watch) {
-            const added: FailureWatch = { label: remote.host.label, delay: REMOTE_RETRY_MS, timer: null, retrying: false };
-            watches.set(id, added);
-            schedule(id, added);
-          } else {
-            watch.label = remote.host.label;
-            if (watch.timer === null && !watch.retrying) schedule(id, watch);
-          }
-        } else if (watch && !watch.retrying) {
-          drop(id, watch);
-        }
-      }
-      publish();
-    };
-    const stop = () => {
-      live = false;
-      for (const [id, watch] of [...watches]) drop(id, watch);
-    };
-    return { reconcile, stop };
-  }, []);
-  useEffect(() => control.reconcile(), [remotes, control]);
-  useEffect(() => () => control.stop(), [control]);
-  return failed;
+  const last = useRef<readonly FailedHost[]>(NO_FAILED);
+  return useMemo(() => {
+    const next = remotes.filter((remote) => remote.tasks.error !== null).map((remote) => ({ id: remote.host.id, label: remote.host.label }));
+    const was = last.current;
+    if (was.length === next.length && was.every((host, index) => host.id === next[index]!.id && host.label === next[index]!.label)) return was;
+    last.current = next.length ? next : NO_FAILED;
+    return last.current;
+  }, [remotes]);
 }
 
 // --- Notice ------------------------------------------------------------------
@@ -540,8 +503,20 @@ export function failedNotice(failed: readonly FailedHost[], language: "en" | "zh
 }
 
 /** The board's host notice: offline or reconnecting hosts first, then online ones whose read failed; null while every host is read. */
-export function hostNotice(away: BoardHosts["away"], failed: readonly FailedHost[], language: "en" | "zh"): HostNotice | null {
-  const parts = [awayNotice(away, language), failedNotice(failed, language)].filter((part): part is string => part !== null);
+/** The line naming online hosts whose first read has not landed yet: their cards are still to come. */
+export function loadingNotice(loading: readonly FailedHost[], language: "en" | "zh"): string | null {
+  if (loading.length === 0) return null;
+  const list = listOf(loading.map((host) => host.label), language);
+  return language === "zh" ? `正在读取 ${list} 的任务…` : `Loading tasks from ${list}…`;
+}
+
+/** The online hosts whose store is not ready yet and has no error: their first read is still on its way. */
+export function loadingHosts(remotes: readonly RemoteTasks[]): FailedHost[] {
+  return remotes.filter((remote) => !remote.tasks.ready && remote.tasks.error === null).map((remote) => ({ id: remote.host.id, label: remote.host.label }));
+}
+
+export function hostNotice(away: BoardHosts["away"], failed: readonly FailedHost[], language: "en" | "zh", loading: readonly FailedHost[] = []): HostNotice | null {
+  const parts = [awayNotice(away, language), failedNotice(failed, language), loadingNotice(loading, language)].filter((part): part is string => part !== null);
   if (parts.length === 0) return null;
   return { text: parts.join(language === "zh" ? "" : " "), failed: failed.length > 0 };
 }

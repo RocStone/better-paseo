@@ -1,3 +1,6 @@
+import { sidebarSurface } from "../../client/ui/tokens/sidebar-shadow";
+import { resetUpdateIndicatorsForTests } from "../../client/tasks/board/update-indicator";
+import { resetAgentUpdatesForTests } from "../../client/agent-updates";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TestRenderer, { act, type ReactTestInstance } from "react-test-renderer";
@@ -10,43 +13,60 @@ vi.mock("react-native", async () => {
   const AppState = { currentState: "active", addEventListener: () => ({ remove() {} }) };
   return { ...rn, AppState, findNodeHandle: (node: { nativeTag?: number } | null) => node?.nativeTag ?? null, default: { ...rn.default, AppState } };
 });
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
-  const rn = await import("./helpers/rn-mock");
-  const React = await import("react");
-  type Props = Record<string, unknown> & { children?: React.ReactNode };
-  // Renders every item, header and footer in place: enough to count what a lane shows.
-  function FlatList(props: Props) {
-    const data = (props.data as unknown[]) ?? [];
-    const render = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
-    const key = props.keyExtractor as (item: unknown, index: number) => string;
-    const empty = props.ListEmptyComponent as React.ReactNode;
-    return React.createElement(
-      "FlatList",
-      { ref: props.ref, testID: props.testID, refreshing: props.refreshing, onRefresh: props.onRefresh, refreshControl: props.refreshControl, alwaysBounceVertical: props.alwaysBounceVertical, onContentSizeChange: props.onContentSizeChange, onScroll: props.onScroll, contentContainerStyle: props.contentContainerStyle, onScrollToIndexFailed: props.onScrollToIndexFailed, onEndReached: props.onEndReached, data: props.data, viewabilityConfigCallbackPairs: props.viewabilityConfigCallbackPairs },
-      data.length
-        ? data.map((item, index) => {
-            host.rowRenders += 1;
-            const lane = (item as TaskCard).lane;
-            host.laneRowRenders[lane] = (host.laneRowRenders[lane] ?? 0) + 1;
-            return React.createElement(React.Fragment, { key: key(item, index) }, render({ item, index }));
-          })
-        : empty,
-      props.ListFooterComponent as React.ReactNode,
-    );
-  }
-  function Modal(props: Props) {
-    return props.open ? React.createElement("Modal", { title: props.title }, props.children) : null;
-  }
-  Modal.Content = (props: Props) => React.createElement("ModalContent", { contentContainerStyle: props.contentContainerStyle }, props.children);
-  return {
-    Icon: (props: Props) => React.createElement("Icon", { name: props.name, icon: props.icon, size: props.size, color: props.color }),
-    FlatList,
-    Modal,
-    ScrollView: rn.ScrollView,
-    TextInput: rn.TextInput,
-    useToast: () => ({ show: host.toast, error: host.toast }),
-    copyText: async () => {},
-  };
+// Board layout tests do not provide a DOM; the selection controller has its own DOM tests.
+vi.mock("../../client/components/selection-actions", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../client/components/selection-actions")>(),
+  useSelectionActions() {},
+}));
+vi.mock("@getpaseo/plugin/client/ui", async () => {
+  // The plugin imports all of these from `client/ui` now; where both mocks name a key, the UI one wins.
+  const fromReactNative = await (async () => {
+    const rn = await import("./helpers/rn-mock");
+    const React = await import("react");
+    type Props = Record<string, unknown> & { children?: React.ReactNode };
+    // Renders every item, header and footer in place: enough to count what a lane shows.
+    function FlatList(props: Props) {
+      const data = (props.data as unknown[]) ?? [];
+      const render = props.renderItem as (info: { item: unknown; index: number }) => React.ReactNode;
+      const key = props.keyExtractor as (item: unknown, index: number) => string;
+      const empty = props.ListEmptyComponent as React.ReactNode;
+      return React.createElement(
+        "FlatList",
+        { ref: props.ref, testID: props.testID, refreshing: props.refreshing, onRefresh: props.onRefresh, refreshControl: props.refreshControl, alwaysBounceVertical: props.alwaysBounceVertical, onContentSizeChange: props.onContentSizeChange, onScroll: props.onScroll, contentOffset: props.contentOffset, contentContainerStyle: props.contentContainerStyle, onScrollToIndexFailed: props.onScrollToIndexFailed, onEndReached: props.onEndReached, data: props.data, extraData: props.extraData, viewabilityConfigCallbackPairs: props.viewabilityConfigCallbackPairs },
+        data.length
+          ? data.map((item, index) => {
+              host.rowRenders += 1;
+              const lane = (item as TaskCard).lane;
+              host.laneRowRenders[lane] = (host.laneRowRenders[lane] ?? 0) + 1;
+              return React.createElement(React.Fragment, { key: key(item, index) }, render({ item, index }));
+            })
+          : empty,
+        props.ListFooterComponent as React.ReactNode,
+      );
+    }
+    function Modal(props: Props) {
+      return props.open ? React.createElement("Modal", { title: props.title }, props.children) : null;
+    }
+    Modal.Content = (props: Props) => React.createElement("ModalContent", { contentContainerStyle: props.contentContainerStyle }, props.children, props.footer as React.ReactNode);
+    Modal.supportsFooter = false;
+    return {
+      Icon: (props: Props) => React.createElement("Icon", { name: props.name, icon: props.icon, size: props.size, color: props.color }),
+      FlatList,
+      Modal,
+      ScrollView: rn.ScrollView,
+      TextInput: rn.TextInput,
+      useToast: () => ({ show: host.toast, error: host.toast }),
+      copyText: async () => {},
+    };
+  })();
+  const fromUi = await (async () => {
+    const React = await import("react");
+    return {
+      SidebarRow: (props: Record<string, unknown> & { trailing?: React.ReactNode }) =>
+        React.createElement("SidebarRow", { label: props.label, active: props.active, onPress: props.onPress }, props.trailing),
+    };
+  })();
+  return { ...fromReactNative, ...fromUi };
 });
 const host = vi.hoisted(() => ({
   toast: vi.fn(),
@@ -58,6 +78,7 @@ const host = vi.hoisted(() => ({
   countScope: null as unknown,
   canStop: false,
   updateState: { state: "idle" } as unknown,
+  agentUpdates: { state: "idle", entries: [], error: null } as unknown,
   save: vi.fn(async (_values: unknown, _revision: string) => true),
   reload: vi.fn(async () => {}),
   /** Rows a lane's list drew, counted by the FlatList mock. */
@@ -65,6 +86,8 @@ const host = vi.hoisted(() => ({
   laneRowRenders: {} as Record<string, number>,
   /** A fake daemon's API: the board then reads the real store (`useTasks`) instead of the samples. */
   liveTasks: null as unknown,
+  /** Optional override for RPC calls in board render tests. */
+  rpc: null as ((name: string, input: unknown) => Promise<unknown>) | null,
 }));
 // The details read a card's first prompt from its timeline: one stable client whose timelines are empty.
 const paseo = vi.hoisted(() => ({
@@ -75,19 +98,16 @@ const paseo = vi.hoisted(() => ({
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
   usePaseo: () => paseo,
-  useRpc: (contract: { name: string }) => (input: { agentIds?: string[] }) => Promise.resolve(contract.name === "tasks.availability" ? { entries: input.agentIds!.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) } : contract.name === "settings.update-check" ? host.updateState : { stop: host.canStop }),
+  useRpc: (contract: { name: string }) => (input: { agentIds?: string[] }) => {
+    if (host.rpc) return host.rpc(contract.name, input);
+    return Promise.resolve(contract.name === "tasks.availability" ? { entries: input.agentIds!.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) } : contract.name === "settings.agent-updates" ? host.agentUpdates : contract.name === "settings.update-check" ? host.updateState : { stop: host.canStop });
+  },
   useSettings: (definition: { id: string }) => {
+    if (definition.id === "presentation" || definition.id === "timeline-translation") return { status: "loading" };
     const values = definition.id === "title-generation" ? host.titleSettings : host.settings;
     return values ? { status: "ready", values, revision: "1", saving: false, saveError: null, save: host.save, reload: host.reload } : { status: "loading" };
   },
 }));
-vi.mock("@getpaseo/plugin/client/ui", async () => {
-  const React = await import("react");
-  return {
-    SidebarRow: (props: Record<string, unknown> & { trailing?: React.ReactNode }) =>
-      React.createElement("SidebarRow", { label: props.label, active: props.active, onPress: props.onPress }, props.trailing),
-  };
-});
 // The data layer's real body needs a daemon; the board is tested against the samples.
 vi.mock("../../client/tasks/data", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../client/tasks/data")>();
@@ -134,7 +154,7 @@ vi.mock("../../client/tasks/board/filter-options", async (importOriginal) => {
 
 import { AccessibilityInfo, Animated, StyleSheet, View } from "react-native";
 import { buildFilterOptions } from "../../client/tasks/board/filter-options";
-import { Modal } from "@getpaseo/plugin/client/react-native";
+import { Modal } from "@getpaseo/plugin/client/ui";
 import { ProviderLogo } from "../../client/components/provider-logo";
 import * as data from "../../client/tasks/data";
 import { firstPromptStoreFor } from "../../client/tasks/data/first-prompt";
@@ -143,7 +163,7 @@ import { CardCell, RollingCount, RollingTotal, SlashMark, WindowSegments } from 
 import { createLaneMotionStore, LaneMotionLayer, LaneMotionProvider } from "../../client/tasks/board/lane-motion";
 import { TasksSidebarEntry } from "../../client/tasks/board/sidebar-entry";
 import { contributeTasks } from "../../client/tasks/contribute";
-import { boardClearCount, consumeBoardOpen, encodeBoardParams, lastBoardParams, rememberBoardParams, rememberBoardRoute, rememberCollapsed, rememberedCollapsed, requestBoardClear, requestBoardOpen, resetBoardSessions, EMPTY_PARAMS, type BoardParams } from "../../client/tasks/board/params";
+import { boardClearCount, consumeBoardOpen, encodeBoardParams, lastBoardParams, rememberBoardParams, rememberBoardRoute, rememberCollapsed, rememberLane, rememberedCollapsed, requestBoardClear, requestBoardOpen, resetBoardSessions, EMPTY_PARAMS, type BoardParams } from "../../client/tasks/board/params";
 import { TabletToolbar } from "../../client/tasks/board/tablet-toolbar";
 import { DesktopFilterBar as DesktopFilterBarMemo, DesktopToolbar as DesktopToolbarMemo } from "../../client/tasks/board/filter-bar";
 import { LaneWidthMark } from "../../client/tasks/board/lane-width-mark";
@@ -154,10 +174,12 @@ import { readSidebarPreference, resetSidebarPreference, writeSidebarPreference }
 import { MOTION } from "../../client/tasks/board/board-style";
 import { ACTIVE_LANE_ORDER as LANE_ORDER, type TaskCard } from "../../client/tasks/model";
 import { BrandMark, DetailActionBar, PiMark, TagMark, TaskCardView, TaskDetailCards, taskTokens } from "../../client/tasks/cards";
+import { hoverFill } from "../../client/tasks/hover-fill";
 import { deviceTasksStore } from "../../client/tasks/device-preferences";
 import { DEFAULT_TASKS_SETTINGS as STOCK_SETTINGS } from "../../shared/tasks-settings";
 import { resetTasksEnabled, setTasksSettingsOpener } from "../../client/tasks/board/enabled";
 import { createFakePaseo, makeAgent } from "./helpers/fake-paseo";
+import { asExitPlan } from "./helpers/plan-request";
 import { TitleLoading } from "../../client/tasks/cards/title-loading";
 import { titleGenerationSettingsSchema, type TitleUpdateState } from "../../shared/title-generation";
 import { APP_SETTINGS_KEY, resetHostAppearanceForTests, setNativeSettingsReaderForTests, triggerHostAppearanceCheck } from "../../client/ui/tokens/host-appearance-shim";
@@ -194,6 +216,7 @@ const theme = {
     statusDanger: "#d92d20",
   },
 } as never;
+const sidebarThemeColors = (theme as { colors: { accent: string; border: string } }).colors;
 
 let renderer: ReturnType<typeof TestRenderer.create> | undefined;
 const openAgent = vi.fn();
@@ -226,7 +249,7 @@ function liveNumber(value: unknown): unknown {
   return typeof value === "object" && value !== null && "__value" in value ? (value as { __value: number }).__value : value;
 }
 
-function layOut(width: number) {
+function layOut(width: number, height = 800) {
   const laidOut = new Set<unknown>();
   for (let pass = 0; pass < 4; pass++) {
     const views = renderer!.root.findAll(
@@ -239,7 +262,7 @@ function layOut(width: number) {
         laidOut.add(view.props.onLayout);
         const measured = view.props.testID === "desktop-toolbar-end"
           ? measureHostTree(hostsById("desktop-toolbar")[0]!, { width }).get(view)!.width : width;
-        view.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: measured, height: 800 } } });
+        view.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: measured, height } } });
       }
     });
   }
@@ -421,15 +444,20 @@ function renderFocusBoard() {
 }
 
 beforeEach(() => {
+  (Modal as typeof Modal & { supportsFooter?: boolean }).supportsFooter = false;
+  resetUpdateIndicatorsForTests();
+  resetAgentUpdatesForTests();
   resetHostAppearanceForTests();
   host.settings = { ...DEFAULT_TASKS_SETTINGS };
   host.titleSettings = null;
   host.counts = null;
   host.canStop = false;
   host.updateState = { state: "idle" };
+  host.agentUpdates = { state: "idle", entries: [], error: null };
   host.rowRenders = 0;
   host.laneRowRenders = {};
   host.liveTasks = null;
+  host.rpc = null;
   resetBoardSessions();
   resetNewCards();
   resetSidebarPreference();
@@ -462,7 +490,174 @@ describe("plan subscription", () => {
   });
 });
 
+// A real Claude ExitPlanMode request (`helpers/plan-request`), on every surface
+// the board answers a request from: its section, divider and controls as a
+// tool permission's, and Implement and Reject sending the plan's own actions.
+describe("a real ExitPlanMode request on the board", () => {
+  type Surface = "desktop card" | "desktop sidebar" | "tablet sheet" | "phone card" | "phone sheet";
+  const SURFACES: Surface[] = ["desktop card", "desktop sidebar", "tablet sheet", "phone card", "phone sheet"];
+
+  async function mount(surface: Surface, respond: (options: unknown) => Promise<void>) {
+    const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
+    const saved = { lanes: handle.lanes, byId: handle.byId };
+    const plan = asExitPlan(handle.byId.get("sample-input")!);
+    handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input, cards: handle.lanes.needs_input.cards.map((card) => card.id === plan.id ? plan : card) } };
+    handle.byId = new Map(handle.byId).set(plan.id, plan);
+    const ref = vi.spyOn(paseo.agents, "ref").mockReturnValue({ respondToPermission: respond, timeline: { refetch: async () => ({ entries: [] }), subscribe: () => Object.assign(() => {}, { ready: Promise.resolve() }) } } as never);
+    const timings = holdTimings();
+    const restore = () => { timings.restore(); ref.mockRestore(); handle.lanes = saved.lanes; handle.byId = saved.byId; };
+    try {
+      const phone = surface.startsWith("phone");
+      (globalThis as { __rnMockOS?: string }).__rnMockOS = surface.startsWith("desktop") ? "web" : "ios";
+      await act(async () => { renderer = TestRenderer.create(screen(phone)); });
+      if (!phone) layOut(surface === "tablet sheet" ? 600 : 1600);
+      const card = () => cards().find((node) => node.props.card.id === plan.id)!;
+      if (surface === "desktop card" || surface === "phone card") {
+        const view = hostsById(`task-card-${plan.id}`)[0]!;
+        return { plan, restore, root: view, answers: view.find((node) => typeof node.type === "string" && node.props.testID === (phone ? "task-card-question-actions" : "task-card-answer-actions")) };
+      }
+      await act(async () => card().props.onSelect(card().props.card));
+      if (surface === "tablet sheet") {
+        mountFrames();
+        timings.finish(timings.slide().at(-1)!);
+      }
+      const section = hostsById("detail-question-section")[0]!;
+      return { plan, restore, root: section, answers: section.find((node) => typeof node.type === "string" && node.props.testID === "detail-permission-actions") };
+    } catch (error) {
+      restore();
+      throw error;
+    }
+  }
+  const labels = (node: ReactTestInstance) => node.findAll((child) => typeof child.type === "string" && child.props.accessibilityRole === "button").map((child) => child.props.accessibilityLabel);
+
+  it.each(SURFACES)("lays it out as a tool permission's section on the %s and implements it in place", async (surface) => {
+    const respond = vi.fn(async () => {});
+    const mounted = await mount(surface, respond);
+    try {
+      expect(labels(mounted.answers)).toEqual(["Reject", "Implement"]);
+      expect(textOf(mounted.root)).toContain("Plan");
+      expect(textOf(mounted.root)).not.toContain("ExitPlanMode");
+      if (surface.endsWith("card")) {
+        // The divider says the plan waits for review; the task's Open sits above it (no Stop: this host has no CLI).
+        expect(textOf(mounted.root.find((node) => typeof node.type === "string" && node.props.testID === "task-card-question-divider"))).toContain("Awaiting review");
+        const controls = mounted.root.find((node) => typeof node.type === "string" && node.props.testID === (surface === "phone card" ? "task-card-actions" : "task-card-control-row"));
+        const nodes = mounted.root.findAll((node) => typeof node.type === "string");
+        expect(nodes.indexOf(controls)).toBeLessThan(nodes.indexOf(mounted.answers));
+        expect(labels(controls)).toEqual(["Open"]);
+      } else {
+        // No bottom bar: the task's controls on the row above the section, the plan's answers inside it.
+        expect(hostsById("detail-action-bar")).toHaveLength(0);
+        expect(StyleSheet.flatten(mounted.root.props.style).borderTopWidth).toBe(0.5);
+        const controls = hostsById("detail-question-controls")[0]!;
+        // Only the tablet sheet adds Close: the sidebar's corner and the phone sheet's header close those.
+        expect(controls.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.testID)).toEqual(
+          surface === "tablet sheet" ? ["detail-bar-open", "detail-bar-close"] : ["detail-bar-open"],
+        );
+      }
+      const implement = mounted.answers.find((node) => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "Implement");
+      await act(async () => { implement.props.onPress(); await Promise.resolve(); });
+      expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: mounted.plan.permission!.requestId, response: { behavior: "allow", selectedActionId: "implement" } });
+      expect(openAgent).not.toHaveBeenCalled();
+    } finally {
+      mounted.restore();
+    }
+  });
+
+  it.each(SURFACES)("rejects it from the %s and reports a failed answer", async (surface) => {
+    const respond = vi.fn(async () => { throw new Error("daemon offline"); });
+    const mounted = await mount(surface, respond);
+    try {
+      const reject = mounted.answers.find((node) => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "Reject");
+      await act(async () => { reject.props.onPress(); await Promise.resolve(); await Promise.resolve(); });
+      expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: mounted.plan.permission!.requestId, response: { behavior: "deny", selectedActionId: "reject", message: "Denied by user" } });
+      // Touch boards (phone and tablet) show messages in the board's bottom notice, not the host toast over the header.
+      if (surface.startsWith("phone")) expect(textOf(hostsById("phone-board-notice")[0]!)).toBe(BOARD_STRINGS.en.answerFailed("daemon offline"));
+      else if (surface.startsWith("tablet")) {
+        expect(host.toast).not.toHaveBeenCalled();
+        expect(textOf(hostsById("tablet-board-notice")[0]!)).toBe(BOARD_STRINGS.en.answerFailed("daemon offline"));
+      } else expect(host.toast).toHaveBeenLastCalledWith(BOARD_STRINGS.en.answerFailed("daemon offline"));
+    } finally {
+      mounted.restore();
+    }
+  });
+});
+
 describe("card question dialog integration", () => {
+  it.each([
+    ["phone", "ios", true, 390],
+    ["small tablet", "android", false, 600],
+    ["tablet sidebar", "ios", false, 900],
+    ["desktop", "web", false, 1600],
+  ] as const)("answers a question from %s details", async (_surface, os, phone, width) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
+    const saved = { lanes: handle.lanes, byId: handle.byId };
+    const card: TaskCard = { ...handle.lanes.needs_input.cards[0]!, id: `detail-dialog-${os}-${width}`, permission: {
+      requestId: `detail-request-${os}-${width}`, kind: "question", name: "request_user_input_async", title: "Question", summary: "Confirm?", actions: [], remaining: 0,
+      questions: [{ header: "Question 1", question: "Confirm?", multiSelect: false, options: [{ label: "Keep" }, { label: "Reject" }], allowOther: true }],
+    } };
+    handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input, cards: [card] } };
+    handle.byId = new Map(handle.byId).set(card.id, card);
+    const respond = vi.fn(async () => {});
+    const ref = vi.spyOn(paseo.agents, "ref").mockReturnValue({ respondToPermission: respond, timeline: { refetch: async () => ({ entries: [] }), subscribe: () => Object.assign(() => {}, { ready: Promise.resolve() }) } } as never);
+    try {
+      await act(async () => { renderer = TestRenderer.create(screen(phone)); });
+      layOut(width);
+      const view = cards().find((node) => node.props.card.id === card.id)!;
+      await act(async () => view.props.onSelect(card));
+      if (!phone && width < 760) {
+        await act(async () => { vi.advanceTimersByTime(350); });
+      }
+      const section = hostsById("detail-permission")[0]!;
+      const buttons = section.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button");
+      expect(buttons.map((button) => button.props.accessibilityLabel)).toEqual(os === "web" ? ["Keep", "Reject", "View questions"] : ["View questions"]);
+      expect(hostsById("detail-pending-questions").length).toBe(os === "web" ? 1 : 0);
+      await act(async () => buttons.at(-1)!.props.onPress());
+      const dialog = () => hostsById("task-question-dialog").at(-1)!;
+      expect(hostsById("task-question-dialog")).toHaveLength(os === "web" ? 2 : 1);
+      await act(async () => dialog().findByProps({ testID: "task-question-option-0-1" }).props.onPress());
+      await act(async () => dialog().findByProps({ testID: "task-question-close" }).props.onPress());
+      await act(async () => buttons.at(-1)!.props.onPress());
+      expect(dialog().findByProps({ testID: "task-question-submit" }).props.disabled).toBe(false);
+      await act(async () => dialog().findByProps({ testID: "task-question-submit" }).props.onPress());
+      expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: card.permission!.requestId, response: { behavior: "allow", updatedInput: { answers: { "Question 1": "Reject" } } } });
+      expect(openAgent).not.toHaveBeenCalled();
+    } finally {
+      act(() => questionDialogStore(paseo as never).close());
+      ref.mockRestore();
+      handle.lanes = saved.lanes;
+      handle.byId = saved.byId;
+    }
+  });
+
+  it("opens one dialog when multiple board instances share a client", async () => {
+    const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
+    const saved = { lanes: handle.lanes, byId: handle.byId };
+    const card: TaskCard = { ...handle.lanes.needs_input.cards[0]!, id: "multi-board-dialog", permission: {
+      requestId: "multi-board-request", kind: "question", name: "request_user_input_async", title: "Question", summary: "Confirm?", actions: [], remaining: 0,
+      questions: [{ header: "Question 1", question: "Confirm?", multiSelect: false, options: [{ label: "Keep" }, { label: "Reject" }], allowOther: true }],
+    } };
+    handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input, cards: [card] } };
+    handle.byId = new Map(handle.byId).set(card.id, card);
+    try {
+      await act(async () => { renderer = TestRenderer.create(React.createElement(React.Fragment, null, screen(false), screen(false), screen(false))); });
+      layOut(1600);
+      const views = renderer!.root.findAllByType(TaskCardView).filter((node) => node.props.card.id === card.id);
+      expect(views).toHaveLength(3);
+      const button = views[0]!.props.permissionButtons.find((entry: { kind: string }) => entry.kind === "question");
+      await act(async () => views[0]!.props.onPermission(card, button));
+      expect(hostsById("task-question-dialog")).toHaveLength(1);
+      await act(async () => hostsById("task-question-option-0-1")[0]!.props.onPress());
+      await act(async () => hostsById("task-question-close")[0]!.props.onPress());
+      await act(async () => views[1]!.props.onPermission(card, button));
+      expect(hostsById("task-question-dialog")).toHaveLength(1);
+      expect(hostsById("task-question-submit")[0]!.props.disabled).toBe(false);
+    } finally {
+      handle.lanes = saved.lanes;
+      handle.byId = saved.byId;
+    }
+  });
+
   it.each([false, true].flatMap((phone) => [false, true].map((stale) => [phone, stale] as const)))("opens from the board card without navigation and rejects stale submissions (phone=%s, stale=%s)", async (phone, stale) => {
     const handle = (data as unknown as { __handle: data.TasksHandle }).__handle;
     const saved = { lanes: handle.lanes, byId: handle.byId };
@@ -509,7 +704,7 @@ describe("search coverage render isolation", () => {
   it.each([false, true])("updates counts without redrawing lane rows (phone=%s)", async (phone) => {
     const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }>; byId: Map<string, TaskCard> } }).__handle;
     const saved = { lanes: handle.lanes, byId: handle.byId };
-    const task = { ...handle.lanes.needs_input!.cards[0]!, id: `coverage-render-${phone}`, title: "coverage probe", closed: false };
+    const task = { ...handle.lanes.needs_input!.cards[0]!, id: `coverage-render-${phone}`, title: "coverage probe", closed: false, autoReadTimeline: true };
     handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input!, cards: [task] } };
     handle.byId = new Map(handle.byId).set(task.id, task);
     let finish!: () => void;
@@ -634,7 +829,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }>; byId: Map<string, TaskCard> } }).__handle;
     const saved = { lanes: handle.lanes, byId: handle.byId };
-    const task = { ...handle.lanes.needs_input!.cards[0]!, id: "coverage-in-field", title: "badge probe", closed: false };
+    const task = { ...handle.lanes.needs_input!.cards[0]!, id: "coverage-in-field", title: "badge probe", closed: false, autoReadTimeline: true };
     handle.lanes = { ...handle.lanes, needs_input: { ...handle.lanes.needs_input!, cards: [task] } };
     handle.byId = new Map(handle.byId).set(task.id, task);
     let finish!: () => void;
@@ -914,7 +1109,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     }
   });
 
-  it("shows desktop toolbar outlines only on hover and enlarges their icons", () => {
+  it("shows the shared desktop toolbar hover fill and keeps icon sizes", () => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
     act(() => { renderer = TestRenderer.create(screen(false)); });
     layOut(2400);
@@ -926,11 +1121,11 @@ describe("Tasks search coverage and centred toolbar", () => {
           : button();
         return StyleSheet.flatten(node.props.style);
       };
-      expect(outline(), id).toMatchObject({ borderColor: "transparent", borderRadius: 7, width: 30, height: 30 });
+      expect(outline(), id).toMatchObject({ borderColor: "transparent", borderRadius: 15, width: 30, height: 30 });
       act(() => button().props.onHoverIn());
-      expect(outline(), id).toMatchObject({ borderColor: id === "empty-lanes-toggle" ? "#e2e2e6" : taskTokens(theme).borderStrong, borderRadius: 7, width: 30, height: 30 });
+      expect(outline(), id).toMatchObject({ borderColor: "transparent", borderRadius: 15, width: 30, height: 30, backgroundColor: id === "empty-lanes-toggle" ? "transparent" : hoverFill(taskTokens(theme).surface0, taskTokens(theme).foreground, true, false) });
       act(() => button().props.onHoverOut());
-      expect(outline(), id).toMatchObject({ borderColor: "transparent", borderRadius: 7 });
+      expect(outline(), id).toMatchObject({ borderColor: "transparent", borderRadius: 15 });
       if (id !== "sidebar-switch") expect(button().find((node) => (node.type as unknown) === "Icon").props.size, id).toBe(17);
     }
     expect(StyleSheet.flatten(hostsById("panel-mark")[0]!.props.style)).toMatchObject({ width: 16, height: 13 });
@@ -943,11 +1138,11 @@ describe("Tasks search coverage and centred toolbar", () => {
     expect(field.findAll((node) => node.props.testID === "search-full-conversation-toggle")).toHaveLength(0);
     const toggle = hostsById("search-full-conversation-toggle")[0]!;
     // The fixture uses a 15/14 font scale, so the 28-point button rounds to 30.
-    expect(StyleSheet.flatten(toggle.props.style)).toMatchObject({ width: 30, height: 30, borderRadius: 7 });
+    expect(StyleSheet.flatten(toggle.props.style)).toMatchObject({ width: 30, height: 30, borderRadius: 15 });
     expect(toggle.props.dataSet?.bctip).toBe(BOARD_STRINGS.en.fullConversationHint(false));
     expect(toggle.props.accessibilityState.selected).toBe(false);
     act(() => toggle.props.onHoverIn());
-    expect(StyleSheet.flatten(hostsById("search-full-conversation-toggle")[0]!.props.style).boxShadow).toBe(taskTokens(theme).card.buttonShadowHover);
+    expect(StyleSheet.flatten(hostsById("search-full-conversation-toggle")[0]!.props.style).backgroundColor).toBe(hoverFill(taskTokens(theme).surface0, taskTokens(theme).foreground, true, false));
     act(() => toggle.props.onHoverOut());
     expect(StyleSheet.flatten(hostsById("search-full-conversation-toggle")[0]!.props.style).boxShadow).toBeUndefined();
     act(() => toggle.props.onPress());
@@ -1011,7 +1206,7 @@ describe("Tasks search coverage and centred toolbar", () => {
     act(() => { renderer = TestRenderer.create(screen(false)); });
     layOut(2400);
     for (const [id, key] of [
-      ["empty-lanes-toggle", "E"], ["subtasks-toggle", "S"], ["archived-lane-toggle", "A"],
+      ["empty-lanes-toggle", "E"], ["subtasks-toggle", "⇧S"], ["archived-lane-toggle", "⇧A"],
       ["sidebar-switch", "]"],
     ] as const) {
       expect(hostsById(id)[0]!.props.dataSet.bctip.endsWith(`(${key})`)).toBe(true);
@@ -1043,13 +1238,17 @@ describe("Tasks search coverage and centred toolbar", () => {
       expect(selected("sidebar-switch")).toBe(initialSidebar);
       browser.key(",");
       expect(openSettings).toHaveBeenCalledTimes(1);
-      for (const [key, id] of [["s", "subtasks-toggle"], ["a", "archived-lane-toggle"]] as const) {
+      for (const [key, id, shiftKey] of [["S", "subtasks-toggle", true], ["A", "archived-lane-toggle", true]] as const) {
         const initial = checked(id);
-        await act(async () => { browser.key(key); });
+        await act(async () => { browser.key(key, false, { shiftKey }); });
         expect(checked(id)).toBe(!initial);
-        await act(async () => { browser.key(key); });
+        await act(async () => { browser.key(key, false, { shiftKey }); });
         expect(checked(id)).toBe(initial);
       }
+      // S and A alone are the card's Stop and Archive: with no card in hand they switch nothing.
+      const switches = [checked("subtasks-toggle"), checked("archived-lane-toggle")];
+      await act(async () => { browser.key("s"); browser.key("a"); });
+      expect([checked("subtasks-toggle"), checked("archived-lane-toggle")]).toEqual(switches);
       const groups = deviceTasksStore().snapshot().values?.showEmptyGroups;
       await act(async () => { browser.key("g"); });
       expect(deviceTasksStore().snapshot().values?.showEmptyGroups).toBe(!groups);
@@ -1076,16 +1275,16 @@ describe("Tasks search coverage and centred toolbar", () => {
     try {
       const state = () => [...["sidebar-switch", "subtasks-toggle", "archived-lane-toggle"].map((id) => hostsById(id)[0]!.props.accessibilityState), deviceTasksStore().snapshot().values?.showEmptyGroups];
       const initial = state();
-      for (const key of ["]", ",", "e", "s", "a", "g"]) {
+      for (const [key, shiftKey] of [["]", false], [",", false], ["e", false], ["S", true], ["A", true], ["g", false]] as const) {
         for (const active of [{ tagName: "INPUT", inBoard: true }, { tagName: "TEXTAREA", inBoard: true }, { isContentEditable: true, inBoard: true }, { inBoard: false }]) {
           browser.doc.activeElement = active;
-          expect(browser.key(key).preventDefault).not.toHaveBeenCalled();
+          expect(browser.key(key, false, { shiftKey }).preventDefault).not.toHaveBeenCalled();
         }
         browser.doc.activeElement = browser.root;
-        for (const options of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }]) {
-          expect(browser.key(key, false, options).preventDefault).not.toHaveBeenCalled();
+        for (const options of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: !shiftKey }, { isComposing: true }]) {
+          expect(browser.key(key, false, { shiftKey, ...options }).preventDefault).not.toHaveBeenCalled();
         }
-        browser.key(key, false, { repeat: true });
+        browser.key(key, false, { shiftKey, repeat: true });
       }
       expect(state()).toEqual(initial);
       expect(openSettings).not.toHaveBeenCalled();
@@ -1137,12 +1336,62 @@ describe("Tasks search coverage and centred toolbar", () => {
     }
   });
 
+  it("aggregates agent-only updates into corner and inline desktop indicators", async () => {
+    setTasksSettingsOpener(vi.fn());
+    host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "available", updateAvailable: true }], error: null };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "web";
+    await act(async () => { renderer = TestRenderer.create(screen(false)); });
+    layOut(1600);
+    const dot = hostsById("desktop-more-update-dot")[0]!;
+    expect(dot.props.style).toMatchObject({ width: 4, height: 4, bottom: 2, right: 2, backgroundColor: "#da4738" });
+    act(() => hostsById("desktop-toolbar-more")[0]!.props.onPress());
+    const settingsDot = hostsById("desktop-settings-update-dot")[0]!;
+    expect(settingsDot.props.style).toMatchObject({ width: 4, height: 4, alignSelf: "center" });
+    const settingsItem = menuOption(BOARD_STRINGS.en.openSettings);
+    const settingsLabel = settingsItem.find((node) => typeof node.type === "string" && node.props.children === BOARD_STRINGS.en.openSettings);
+    const layout = measureHostTree(settingsItem, { width: 200 });
+    const labelFrame = layout.get(settingsLabel)!; const dotFrame = layout.get(settingsDot)!;
+    expect(Math.abs(dotFrame.left - (labelFrame.left + labelFrame.width) - 4)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(dotFrame.top + dotFrame.height / 2 - (labelFrame.top + labelFrame.height / 2))).toBeLessThanOrEqual(0.5);
+    host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "current", updateAvailable: false }], error: null };
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(hostsById("desktop-more-update-dot")).toHaveLength(0);
+  });
+
   it("does not show desktop update indicators on mobile", async () => {
     host.updateState = { state: "done", versions: { status: "available", current: "1.0.0", latest: "1.1.0", currentBuild: 202610311637, latestBuild: 202610311700 } };
     (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
     await act(async () => { renderer = TestRenderer.create(screen(true)); });
     expect(hostsById("desktop-more-update-dot")).toHaveLength(0);
     expect(hostsById("desktop-settings-update-dot")).toHaveLength(0);
+  });
+
+  it.each(["ios", "android"].flatMap((os) => [14, 21].map((base) => ({ os, base }))))("shows tablet update indicators and opens settings on $os at UI $base", async ({ os, base }) => {
+    const openSettings = vi.fn();
+    setTasksSettingsOpener(openSettings);
+    host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "available", updateAvailable: true }], error: null };
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    await act(async () => { renderer = TestRenderer.create(screen(false, { agent: "codex" }, { ...(theme as object), typography: { fontSize: { ui: base } } })); });
+    layOut(1600);
+    act(() => hostsById("tablet-toolbar-end")[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 20, height: 40 } } }));
+    expect(hostsById("tablet-view-update-dot")).toHaveLength(1);
+    const anchor = hostsById("tablet-view-container")[0]!;
+    const dot = hostsById("tablet-view-update-dot")[0]!;
+    const frames = measureHostTree(anchor, { width: base === 14 ? 32 : 48 });
+    const buttonFrame = frames.get(hostsById("tablet-view")[0]!)!;
+    const dotFrame = frames.get(dot)!;
+    expect(dotFrame.left - (buttonFrame.left + buttonFrame.width / 2)).toBe(7);
+    expect(dotFrame.top - (buttonFrame.top + buttonFrame.height / 2)).toBe(8);
+    const badge = hostParentOf(hostsById("tablet-filter-count")[0]!)!;
+    const badgeFrame = frames.get(badge)!;
+    expect(badgeFrame.top + badgeFrame.height).toBeLessThanOrEqual(dotFrame.top);
+    act(() => hostsById("tablet-view")[0]!.props.onPress());
+    expect(hostsById("tablet-settings-update-dot")).toHaveLength(1);
+    act(() => menuOption(BOARD_STRINGS.en.openSettings).props.onPress());
+    expect(openSettings).toHaveBeenCalledOnce();
+    host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "current", updateAvailable: false }], error: null };
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(hostsById("tablet-view-update-dot")).toHaveLength(0);
   });
 
   it.each(["web", "ios"] as const)("%s keeps every action available when a narrow side slot needs the View menu", (os) => {
@@ -1456,9 +1705,10 @@ describe("Tasks board, desktop", () => {
       expect(font(pillText)).toBeLessThan(font(meta));
       const sort = text("Sort").parent!;
       act(() => hostParentOf(sort)!.props.onPress());
-      expect(font(text("Default order"))).toBe(base);
+      // Menu rows are the shared menu's 13 on 30, grown with the host's UI size.
+      expect(font(text("Default order"))).toBe(Math.round(13 * base / 14));
       const row = hostParentOf(text("Default order"))!;
-      expect(StyleSheet.flatten(row.props.style).height).toBe(Math.round(32 * Math.max(1, base / 14)));
+      expect(StyleSheet.flatten(row.props.style).height).toBe(Math.round(30 * Math.max(1, base / 14)));
     } finally {
       act(() => renderer?.unmount());
       renderer = undefined;
@@ -1896,6 +2146,33 @@ describe("Tasks board, desktop", () => {
     }
   });
 
+  it("draws again only the cells whose own card or state changed when the board updates", () => {
+    act(() => {
+      renderer = TestRenderer.create(screen(false));
+    });
+    layOut(2400);
+    const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }> } }).__handle;
+    const original = handle.lanes;
+    // A cell's own hooks run once per drawn cell: count them.
+    const cells = vi.spyOn(todoSummary, "useTodoSummary");
+    try {
+      // A page lands in one lane: the list draws its rows, but the cards already shown stay as they were.
+      const running = original.running!;
+      handle.lanes = { ...original, running: { ...running, cards: running.cards.slice(1) } };
+      act(() => renderer!.update(screen(false)));
+      expect(running.cards.length).toBeGreaterThan(1);
+      expect(cells).not.toHaveBeenCalled();
+      // One card renamed: only its cell draws.
+      const [first, ...rest] = handle.lanes.running!.cards;
+      handle.lanes = { ...handle.lanes, running: { ...handle.lanes.running!, cards: [{ ...first!, title: "Renamed" }, ...rest] } };
+      act(() => renderer!.update(screen(false)));
+      expect(cells.mock.calls.map((call) => call[1])).toEqual([first!.id]);
+    } finally {
+      cells.mockRestore();
+      handle.lanes = original;
+    }
+  });
+
   it("keeps the cards' fields across a settings read-back that leaves them as they were", () => {
     act(() => {
       renderer = TestRenderer.create(screen(false));
@@ -1944,9 +2221,11 @@ describe("Tasks board, desktop", () => {
     layOut(2000);
     const sidebar = StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style);
     const filters = StyleSheet.flatten(hostsById("filter-bar")[0]!.props.style);
-    expect(sidebar.paddingLeft).toBe(10);
+    expect(sidebar).toMatchObject(sidebarSurface("#ffffff", false));
+    expect(sidebar.borderLeftWidth ?? 0).toBe(0);
+    expect(sidebar.paddingLeft).toBe(12);
     expect(sidebar.paddingRight + sidebar.right).toBe(filters.paddingRight);
-    expect(sidebar.width - sidebar.paddingLeft - sidebar.paddingRight).toBe(366);
+    expect(sidebar.width - sidebar.paddingLeft - sidebar.paddingRight).toBe(364);
     expect(lanesScroll().props.contentContainerStyle.width).toBe(2000 - 380 - 12);
   });
 
@@ -2282,20 +2561,9 @@ describe("Tasks board, desktop", () => {
       const handleStyle = StyleSheet.flatten(handle.props.style);
       expect(handleStyle.left).toBe(0);
       expect(handleStyle.width).toBeLessThanOrEqual(panel.paddingLeft);
-      expect(handle.findAll((node) => typeof node.type === "string" && node.props.testID === "sidebar-resize-grabber")).toHaveLength(1);
-      const grabberOpacity = () => StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity;
-      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({
-        transitionProperty: "opacity", transitionDuration: "150ms", transitionTimingFunction: "ease-out",
-      });
-      expect(grabberOpacity()).toBe(0);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerEnter());
-      expect(grabberOpacity()).toBe(0.5);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0);
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerEnter());
+      expect(handle.findAll((node) => typeof node.type === "string" && node.props.testID === "sidebar-resize-grabber")).toHaveLength(0);
+      expect(handle.findAll((node) => node.props.dataSet?.bcresizetrack === "").length).toBeGreaterThan(0);
       act(() => handle.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
-      act(() => hostsById("sidebar-inline")[0]!.props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0.5);
       const sidebar = () => hostsById("details-sidebar")[0]!;
       const layoutSidebar = (width: number) => sidebar().props.onLayout({ nativeEvent: { layout: { width, height: 800 } } });
       act(() => layoutSidebar(380));
@@ -2311,7 +2579,6 @@ describe("Tasks board, desktop", () => {
       expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).width).toBe(430);
       expect(laneWidths()).toEqual(originalWidths);
       act(() => listeners.get("pointerup")!({ pageX: 950, clientY: 200 }));
-      expect(grabberOpacity()).toBe(0);
       expect(readSidebarPreference().width).toBe(430);
       expect(laneWidths()).toEqual(originalWidths);
       act(() => hostsById("sidebar-switch")[0]!.props.onPress());
@@ -2341,10 +2608,12 @@ describe("Tasks board, desktop", () => {
     vi.stubGlobal("cancelAnimationFrame", clearTimeout);
     // Page nodes for the column, the handle and the indicator: what a drag frame writes to.
     const nodes = new Map<string, { style: Record<string, string> }>();
+    const setAttribute = vi.fn();
+    const removeAttribute = vi.fn();
     const createNodeMock = (element: React.ReactElement) => {
       const id = (element.props as { testID?: string }).testID;
       if (id !== "sidebar-slot" && id !== "sidebar-inline" && id !== "sidebar-resize") return null;
-      const node = { style: {} as Record<string, string>, setAttribute() {}, removeAttribute() {}, getBoundingClientRect: () => ({ top: 0, height: 800 }) };
+      const node = { style: {} as Record<string, string>, setAttribute, removeAttribute, getBoundingClientRect: () => ({ top: 0, height: 800 }) };
       nodes.set(id, node);
       return node;
     };
@@ -2356,6 +2625,7 @@ describe("Tasks board, desktop", () => {
       expect(drawnWidth()).toBe(380);
       expect(row().props.scrollEnabled).toBe(false);
       act(() => hostsById("sidebar-resize")[0]!.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
+      expect(setAttribute).not.toHaveBeenCalled();
       const drawn = new Set<number>();
       let pageX = 1000;
       const frame = (to: number) => {
@@ -2365,6 +2635,7 @@ describe("Tasks board, desktop", () => {
         drawn.add(drawnWidth());
       };
       for (let delta = 1; delta <= 40; delta++) frame(1000 - delta);
+      expect(setAttribute).toHaveBeenCalledWith("data-bcresizing", "");
       // Every frame reached the page; the board drew the first one only, the lanes' view holding.
       expect(nodes.get("sidebar-inline")!.style.width).toBe("420px");
       expect(nodes.get("sidebar-slot")!.style.width).toBe("432px");
@@ -2380,6 +2651,7 @@ describe("Tasks board, desktop", () => {
       expect(drawn.size).toBe(before);
       expect(nodes.get("sidebar-inline")!.style.width).toBe(`${380 + 1000 - pageX}px`);
       act(() => listeners.get("pointerup")!({ pageX, clientY: 200 }));
+      expect(removeAttribute).toHaveBeenCalledWith("data-bcresizing");
       expect(drawnWidth()).toBe(380 + 1000 - pageX);
       expect(readSidebarPreference().width).toBe(380 + 1000 - pageX);
       expect(listeners.has("pointermove")).toBe(false);
@@ -2398,6 +2670,7 @@ describe("Tasks board, desktop", () => {
     const sidebar = () => hostsById("details-sidebar")[0]!;
     const layoutSidebar = (height: number) => sidebar().props.onLayout({ nativeEvent: { layout: { width: 380, height } } });
     act(() => layoutSidebar(800));
+    expect(sidebar().props.dataSet).toMatchObject({ bcnocomposer: "" });
     const content = sidebar().props.children;
     for (let delta = 1; delta <= 50; delta++) {
       act(() => hostsById("tasks-board-area")[0]!.props.onLayout({ nativeEvent: { layout: { width: 1300 + delta, height: 800 - delta } } }));
@@ -2407,6 +2680,7 @@ describe("Tasks board, desktop", () => {
     // Window resizing still changes lane widths and switches the short-column layout.
     expect(StyleSheet.flatten(hostsById("lane-surface-running")[0]!.props.style).width).toBe((1350 - 48) / 4);
     act(() => layoutSidebar(639));
+    expect(sidebar().props.dataSet).toMatchObject({ bcnocomposer: "" });
     expect(hostsById(selected ? "detail-tab-short-scroll" : "details-sidebar-scroll")).toHaveLength(1);
     act(() => layoutSidebar(640));
     expect(hostsById("details-sidebar-scroll")).toHaveLength(0);
@@ -2782,10 +3056,10 @@ describe("Tasks board, desktop", () => {
     const card = cards().find((node) => node.props.card.id === "sample-running")!;
     await act(async () => card.props.onSelect(card.props.card));
     expect(hostsById("board-sheet")).toHaveLength(1);
-    expect(StyleSheet.flatten(hostsById("board-sheet-content")[0]!.props.style).paddingHorizontal).toBe(12);
+    expect(StyleSheet.flatten(hostsById("board-sheet-content")[0]!.props.style).paddingHorizontal).toBe(8);
     const scroll = hostsById("detail-tab-short-scroll")[0]!;
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-12);
-    expect(scroll.props.contentContainerStyle).toEqual({ paddingRight: 12 });
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-8);
+    expect(scroll.props.contentContainerStyle).toEqual({ paddingRight: 8 });
     expect(scroll.props.showsVerticalScrollIndicator).toBe(true);
     expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
     await act(async () => hostsById("detail-tab-info")[0]!.props.onPress());
@@ -2891,8 +3165,8 @@ describe("Tasks board, desktop", () => {
     act(() => hostsById("sidebar-switch")[0]!.props.onPress());
     const scroll = hostsById("details-sidebar-scroll")[0]!;
     expect(scroll.props.showsVerticalScrollIndicator).toBe(true);
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-12);
-    expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBe(12);
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(-8);
+    expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBe(8);
     expect(hostsById("sidebar-stats")).toHaveLength(1);
   });
 
@@ -3002,11 +3276,15 @@ describe("Tasks board, desktop", () => {
       const label = () => toggle().props.accessibilityLabel;
       const room = () => laneEnd(renderer!.root.findAll((node) => typeof node.props.renderItem === "function" && node.props.contentContainerStyle !== undefined)[0]!);
       const last = () => timings.sheet().at(-1)!;
-      // The height it shows: laid out at its full 792, it stands this far down.
-      const height = () => 792 - (timings.sheetValue() as unknown as { __value: number }).__value;
+      const full = os === "ios" ? 788 : os === "android" ? 764 : 792;
+      const half = os === "ios" ? 462 : os === "android" ? 448 : 464;
+      const bottomGap = 792 - full;
+      const hidden = full - half;
+      // The height it shows: laid out at its full height, it stands this far down.
+      const height = () => full - (timings.sheetValue() as unknown as { __value: number }).__value;
       // The sheet stands at its height from the start and slides in; the lanes make room once it is in.
       expect(timings.sheet()).toHaveLength(0);
-      expect(height()).toBe(464);
+      expect(height()).toBe(half);
       // The slide starts two frames on, once the details are mounted: a native run started beside that mount lost its start behind it.
       expect(timings.slide()).toHaveLength(0);
       act(() => { vi.advanceTimersByTime(16); });
@@ -3016,11 +3294,11 @@ describe("Tasks board, desktop", () => {
       expect(timings.slide().at(-1)).toMatchObject({ to: 0, duration: 240, native: os !== "web" });
       expect(room()).toBe(8);
       timings.finish(timings.slide().at(-1)!);
-      expect(room()).toBe(8 + 464);
+      expect(room()).toBe(8 + half + bottomGap);
 
       // Growing, the scrollers take the room below the board first; the sheet moves (on the native driver) two frames on.
       const sheetRoom = () => StyleSheet.flatten(hostsById("sheet-scroll-room")[0]!.props.style).marginBottom;
-      expect(sheetRoom()).toBe(328);
+      expect(sheetRoom()).toBe(hidden);
       act(() => toggle().props.onPress());
       expect(timings.sheet()).toHaveLength(0);
       expect(sheetRoom()).toBe(0);
@@ -3028,33 +3306,33 @@ describe("Tasks board, desktop", () => {
       // A second tap before the sheet is there turns it back; the stopped run tells the board nothing.
       const up = last();
       expect(up).toMatchObject({ to: 0, duration: 240, native: os !== "web" });
-      expect([label(), room()]).toEqual(["Expand details", 8 + 464]);
+      expect([label(), room()]).toEqual(["Expand details", 8 + half + bottomGap]);
       act(() => toggle().props.onPress());
       expect(up.over).toBe(true);
-      expect(last()).toMatchObject({ to: 328, duration: 240 });
-      expect([label(), room(), sheetRoom()]).toEqual(["Expand details", 8 + 464, 0]);
+      expect(last()).toMatchObject({ to: hidden, duration: 240 });
+      expect([label(), room(), sheetRoom()]).toEqual(["Expand details", 8 + half + bottomGap, 0]);
       timings.finish(last());
       // Shrunk, they give the room up again once it is there.
-      expect([label(), room(), sheetRoom()]).toEqual(["Expand details", 8 + 464, 328]);
+      expect([label(), room(), sheetRoom()]).toEqual(["Expand details", 8 + half + bottomGap, hidden]);
 
       // Three taps, the handle's among them, count from where each switch is heading; a turn before the frames starts no run.
       act(() => toggle().props.onPress());
       act(() => handle().props.onPress());
       act(() => toggle().props.onPress());
       mountFrames();
-      expect(timings.sheet().slice(-2).map((run) => [run.to, run.over])).toEqual([[328, true], [0, false]]);
+      expect(timings.sheet().slice(-2).map((run) => [run.to, run.over])).toEqual([[hidden, true], [0, false]]);
       expect(label()).toBe("Expand details");
       const runs = timings.sheet().length;
       timings.finish(last());
-      expect([label(), room(), height()]).toEqual(["Collapse details", 8 + 792, 792]);
+      expect([label(), room(), height()]).toEqual(["Collapse details", 8 + full + bottomGap, full]);
       // The board catching up starts no second run to where the sheet already is.
       expect(timings.sheet()).toHaveLength(runs);
 
       // A drag catches a switch where it is, and a short one leaves the height the board knows.
       act(() => toggle().props.onPress());
       const down = last();
-      expect(down).toMatchObject({ to: 328, duration: 240 });
-      act(() => timings.sheetValue().setValue(792 - 600));
+      expect(down).toMatchObject({ to: hidden, duration: 240 });
+      act(() => timings.sheetValue().setValue(full - 600));
       const strip = handle().parent!.parent!;
       act(() => {
         strip.props.onStartShouldSetPanResponderCapture({ nativeEvent: { pageY: 300 } });
@@ -3066,7 +3344,7 @@ describe("Tasks board, desktop", () => {
       act(() => strip.props.onPanResponderRelease({ nativeEvent: { pageY: 310 } }, { dy: 10, vy: 0 }));
       expect(last()).toMatchObject({ to: 0, duration: 200 });
       timings.finish(last());
-      expect([label(), room()]).toEqual(["Collapse details", 8 + 792]);
+      expect([label(), room()]).toEqual(["Collapse details", 8 + full + bottomGap]);
 
       // A long drag down goes to half: the sheet gets there before the lanes change.
       act(() => {
@@ -3074,10 +3352,10 @@ describe("Tasks board, desktop", () => {
         strip.props.onPanResponderGrant({ nativeEvent: { pageY: 300 } }, { dy: 0, vy: 0 });
         strip.props.onPanResponderRelease({ nativeEvent: { pageY: 400 } }, { dy: 100, vy: 0 });
       });
-      expect(last()).toMatchObject({ to: 328, duration: 240 });
-      expect([label(), room()]).toEqual(["Collapse details", 8 + 792]);
+      expect(last()).toMatchObject({ to: hidden, duration: 240 });
+      expect([label(), room()]).toEqual(["Collapse details", 8 + full + bottomGap]);
       timings.finish(last());
-      expect([label(), room()]).toEqual(["Expand details", 8 + 464]);
+      expect([label(), room()]).toEqual(["Expand details", 8 + half + bottomGap]);
       act(() => { vi.advanceTimersByTime(300); });
 
       // Closed while a switch moves: the switch never reaches the board, and the sheet opens at half again.
@@ -3087,15 +3365,15 @@ describe("Tasks board, desktop", () => {
       act(() => hostsById("detail-bar-close")[0]!.props.onPress());
       expect(lost.over).toBe(true);
       // It slides out at the height it stands at, and the lanes keep their room until it is out.
-      expect(timings.slide().at(-1)).toMatchObject({ to: 464, duration: 200 });
+      expect(timings.slide().at(-1)).toMatchObject({ to: half, duration: 200 });
       expect(hostsById("board-sheet")).toHaveLength(1);
-      expect(room()).toBe(8 + 464);
+      expect(room()).toBe(8 + half + bottomGap);
       const closing = timings.slide().at(-1)!;
       open();
       expect(closing.over).toBe(true);
       expect(timings.slide().at(-1)).toMatchObject({ to: 0, duration: 240 });
-      expect(height()).toBe(464);
-      expect([label(), room()]).toEqual(["Expand details", 8 + 464]);
+      expect(height()).toBe(half);
+      expect([label(), room()]).toEqual(["Expand details", 8 + half + bottomGap]);
       timings.finish(timings.slide().at(-1)!);
       act(() => hostsById("detail-bar-close")[0]!.props.onPress());
       timings.finish(timings.slide().at(-1)!);
@@ -3112,14 +3390,14 @@ describe("Tasks board, desktop", () => {
       });
       act(() => handle().parent!.parent!.props.onPanResponderMove({ nativeEvent: { pageY: 400 } }, { dy: 100, vy: 0 }));
       act(() => handle().parent!.parent!.props.onPanResponderRelease({ nativeEvent: { pageY: 400 } }, { dy: 100, vy: 0 }));
-      expect(timings.slide().at(-1)).toMatchObject({ to: 364, duration: 200, native: os !== "web" });
-      expect([hostsById("board-sheet").length, room()]).toEqual([1, 8 + 464]);
+      expect(timings.slide().at(-1)).toMatchObject({ to: half - 100, duration: 200, native: os !== "web" });
+      expect([hostsById("board-sheet").length, room()]).toEqual([1, 8 + half + bottomGap]);
       timings.finish(timings.slide().at(-1)!);
       expect([hostsById("board-sheet").length, room()]).toEqual([0, 8]);
       // It opens again at its full half height.
       act(() => { vi.advanceTimersByTime(300); });
       open();
-      expect(height()).toBe(464);
+      expect(height()).toBe(half);
       mountFrames();
       expect(timings.slide().at(-1)).toMatchObject({ to: 0, duration: 240 });
 
@@ -3131,10 +3409,51 @@ describe("Tasks board, desktop", () => {
       open();
       act(() => hostsById("detail-bar-close")[0]!.props.onPress());
       mountFrames();
-      expect(timings.slide().slice(slides + 1).map((run) => run.to)).toEqual([464]);
+      expect(timings.slide().slice(slides + 1).map((run) => run.to)).toEqual([half]);
       timings.finish(timings.slide().at(-1)!);
       expect(hostsById("board-sheet")).toHaveLength(0);
     } finally {
+      timings.restore();
+    }
+  });
+
+  it.each([["ios", 34], ["android", 48]])("on a short %s tablet board uses the safe inset and opens task details above the overview", async (os, inset) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const { TurboModuleRegistry } = await import("react-native");
+    const safeArea = vi.spyOn(TurboModuleRegistry, "get").mockImplementation(((name: string) =>
+      name === "RNCSafeAreaContext" ? { getConstants: () => ({ initialWindowMetrics: { insets: { bottom: inset } } }) } : null) as typeof TurboModuleRegistry.get);
+    const timings = holdTimings();
+    try {
+      act(() => { renderer = TestRenderer.create(screen(false)); });
+      const area = 496;
+      layOut(678, area);
+      if (os === "ios") {
+        const probe = hostsById("board-inset-probe")[0]!;
+        act(() => probe.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 678, height: area - inset } } }));
+      }
+      toggleSidebarControl();
+      mountFrames();
+      timings.finish(timings.slide().at(-1)!);
+      const style = (id: string) => StyleSheet.flatten(hostsById(id)[0]!.props.style);
+      const usable = area - inset - 4;
+      const full = usable - 8;
+      const height = () => style("board-sheet-body").height - (timings.sheetValue() as unknown as { __value: number }).__value;
+      expect(style("board-sheet-clip")).toMatchObject({ left: 8, right: 8, bottom: inset + 4 });
+      expect(height()).toBe(Math.round(usable * 0.58));
+      expect(style("sidebar-stats")).toMatchObject({ borderRadius: 0, borderBottomWidth: StyleSheet.hairlineWidth });
+      expect(style("sidebar-groups")).toMatchObject({ borderRadius: 0, borderWidth: 0 });
+
+      const card = cards().find((node) => node.props.card.id === "sample-running")!;
+      act(() => card.props.onSelect(card.props.card));
+      expect(height()).toBe(Math.round(usable * 0.72));
+      expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
+      expect(hostsById("detail-tab-short-scroll")[0]!.props.stickyHeaderIndices).toEqual([1]);
+      act(() => hostsById("detail-sheet-toggle")[0]!.props.onPress());
+      mountFrames();
+      timings.finish(timings.sheet().at(-1)!);
+      expect(height()).toBe(full);
+    } finally {
+      safeArea.mockRestore();
       timings.restore();
     }
   });
@@ -3185,6 +3504,32 @@ describe("Tasks board, desktop", () => {
     }
   });
 
+  it.each(["web", "ios", "android"])("on %s answers a tool permission in the sheet's request section, its controls and Close above it", (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const timings = holdTimings();
+    try {
+      act(() => { renderer = TestRenderer.create(screen(false)); });
+      layOut(600);
+      const card = cards().find((node) => node.props.card.id === "sample-input")!;
+      act(() => card.props.onSelect(card.props.card));
+      mountFrames();
+      timings.finish(timings.slide().at(-1)!);
+      // As a question's: no bottom bar; Open and Close on the row above the request, Allow and Deny under it.
+      expect(hostsById("detail-action-bar")).toHaveLength(0);
+      const controls = hostsById("detail-question-controls");
+      expect(controls).toHaveLength(1);
+      expect(controls[0]!.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.testID)).toEqual(["detail-bar-open", "detail-bar-close"]);
+      const section = hostsById("detail-question-section");
+      expect(section).toHaveLength(1);
+      expect(StyleSheet.flatten(section[0]!.props.style).borderTopWidth).toBe(0.5);
+      const answers = section[0]!.findAll((node) => typeof node.type === "string" && node.props.testID === "detail-permission-actions");
+      expect(answers[0]!.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.accessibilityLabel)).toEqual(["Allow", "Deny"]);
+      expect(openAgent).not.toHaveBeenCalled();
+    } finally {
+      timings.restore();
+    }
+  });
+
   it.each(["web", "ios", "android"])("on %s keeps the sheet's action bar at the bottom of what shows, with one scroller giving up the room below", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     const timings = holdTimings();
@@ -3200,22 +3545,22 @@ describe("Tasks board, desktop", () => {
       // The foot moves up by what the sheet's shift moves it down (the mock's multiply hands back the value).
       expect((StyleSheet.flatten(foot[0]!.props.style).transform as { translateY: unknown }[])[0]!.translateY).toBe(timings.sheetValue());
       expect(foot[0]!.findAll((node) => typeof node.type === "string" && node.props.testID === "detail-bar-close")).toHaveLength(1);
-      // Inside a tablet's card the foot paints the card's bottom edge; on the web its bar sits on the sheet.
+      // The foot paints the sheet surface through the small internal pad.
       const painted = foot[0]!.findAll((node) => typeof node.type === "string" && node.props.pointerEvents === "none" && StyleSheet.flatten(node.props.style)?.position === "absolute");
-      expect(painted.map((node) => StyleSheet.flatten(node.props.style).borderBottomLeftRadius ?? null)).toEqual(os === "web" ? [null] : [null, 12]);
-      expect(StyleSheet.flatten(painted[0]!.props.style).bottom).toBe(os === "web" ? -4 : -(StyleSheet.hairlineWidth + (os === "android" ? 24 : 4)));
+      expect(painted.map((node) => StyleSheet.flatten(node.props.style).borderBottomLeftRadius ?? null)).toEqual([null]);
+      expect(StyleSheet.flatten(painted[0]!.props.style).bottom).toBe(-4);
       const room = hostsById("sheet-scroll-room");
       expect(room).toHaveLength(1);
-      expect(StyleSheet.flatten(room[0]!.props.style).marginBottom).toBe(328);
+      expect(StyleSheet.flatten(room[0]!.props.style).marginBottom).toBe(os === "ios" ? 326 : os === "android" ? 316 : 328);
       expect(room[0]!.findAll((node) => typeof node.type === "string" && node.props.testID === (os === "web" ? "details-sidebar-scroll" : "detail-tab-short-scroll"))).toHaveLength(1);
       // The sheet is laid out at its full height whatever it shows.
-      expect(StyleSheet.flatten(hostsById("board-sheet-body")[0]!.props.style).height).toBe(792);
+      expect(StyleSheet.flatten(hostsById("board-sheet-body")[0]!.props.style).height).toBe(os === "ios" ? 788 : os === "android" ? 764 : 792);
     } finally {
       timings.restore();
     }
   });
 
-  it.each(["web", "ios", "android"])("on %s drags the sheet by a 16 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
+  it.each(["web", "ios", "android"])("on %s drags the sheet by a 24 px strip across its width, and shows the grabber held from the touch down until it lets go", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     const timings = holdTimings();
     try {
@@ -3227,8 +3572,8 @@ describe("Tasks board, desktop", () => {
       timings.finish(timings.slide().at(-1)!);
       const handle = () => renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.testID === "board-sheet-handle");
       const strip = handle().parent!.parent!;
-      // The strip is the sheet's first row, as wide as the sheet; the handle fills it.
-      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 16 });
+      // The strip is the sheet's first row, as wide as the sheet; the handle fills it. Its height is the host sheet's.
+      expect(StyleSheet.flatten(strip.props.style)).toMatchObject({ height: 24 });
       expect(StyleSheet.flatten(strip.props.style).width).toBeUndefined();
       expect(StyleSheet.flatten(handle().props.style)).toMatchObject({ flex: 1 });
       // The grip's runs: 90 ms in, 160 ms out (the sheet's own run 200-280 ms).
@@ -3302,7 +3647,7 @@ describe("Tasks board, desktop", () => {
       timings.finish(timings.slide().at(-1)!);
       toggleSidebarControl();
       expect(hostsById("board-sheet")[0]!.props.pointerEvents).toBe("none");
-      expect(timings.slide().at(-1)).toMatchObject({ to: 464, duration: 200 });
+      expect(timings.slide().at(-1)).toMatchObject({ to: os === "ios" ? 462 : 448, duration: 200 });
       timings.finish(timings.slide().at(-1)!);
       expect(hostsById("board-sheet")).toHaveLength(0);
     } finally {
@@ -3495,12 +3840,20 @@ describe("Tasks board, desktop", () => {
       });
       const max = Math.min(800, viewport - 12 - 612);
       expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
-      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity).toBe(0.5);
+      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({ width: 3, height: 36, opacity: 0.45 });
+      expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).boxShadow).toBeUndefined();
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-shadow")[0]!.props.style)).toMatchObject({ left: -31, width: 32, overflow: "hidden" });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style)).toMatchObject({ height: 44,
+        experimental_backgroundImage: expect.stringContaining("transparent 0%") });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-bottom")[0]!.props.style)).toMatchObject({ height: 44,
+        experimental_backgroundImage: expect.stringContaining("transparent 100%") });
       expect(StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style).paddingLeft).toBeGreaterThan(StyleSheet.flatten(handle().props.style).width);
       const panelStyle = StyleSheet.flatten(hostsById("sidebar-inline")[0]!.props.style);
       expect(panelStyle.right + panelStyle.paddingRight).toBe(panelStyle.paddingLeft);
-      expect(handle().props.accessibilityValue).toEqual({ min: 260, max, now: 380 });
+      expect(handle().props.accessibilityValue).toEqual({ min: 240, max, now: 380 });
       start();
+      expect(StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style)).toMatchObject({ opacity: 1, backgroundColor: sidebarThemeColors.accent });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.accent);
       if (os === "ios") {
         expect(handleSetJSResponder).toHaveBeenCalledWith(expect.any(Number), true);
         expect(flushOperations).toHaveBeenCalledTimes(1);
@@ -3509,10 +3862,11 @@ describe("Tasks board, desktop", () => {
       act(() => handle().props.onPanResponderMove(event(0)));
       expect(width()).toBe(max);
       act(() => handle().props.onPanResponderMove(event(1000)));
-      expect(width()).toBe(260);
+      expect(width()).toBe(240);
       expect(readSidebarPreference().width).toBe(380);
       act(() => handle().props.onPanResponderTerminate());
       expect(width()).toBe(380);
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.border);
       start();
       act(() => handle().props.onPanResponderMove(event(660)));
       expect(width()).toBe(420);
@@ -3524,6 +3878,14 @@ describe("Tasks board, desktop", () => {
       act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
       layOut(viewport);
       expect(width()).toBe(450);
+      start();
+      act(() => handle().props.onPanResponderRelease(event(1000)));
+      expect(width()).toBe(240);
+      act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
+      layOut(viewport);
+      expect(width()).toBe(240);
+      act(() => handle().props.onAccessibilityAction({ nativeEvent: { actionName: "decrement" } }));
+      expect(width()).toBe(240);
     } finally {
       module.mockRestore();
     }
@@ -3545,6 +3907,11 @@ describe("Tasks board, desktop", () => {
     expect(StyleSheet.flatten(hostsById("floating-sidebar-resize")[0]!.props.style).width).toBe(12);
     expect(StyleSheet.flatten(hostsById("sidebar-stat-label-running")[0]!.props.style).fontSize).toBe(Math.round(12 * base / 14 * 0.9));
     expect(hostsById("floating-sidebar-grabber")).toHaveLength(1);
+    expect(StyleSheet.flatten(hostsById("floating-sidebar-grabber")[0]!.props.style)).toMatchObject({ width: 3, height: 36, opacity: 0.45 });
+    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).boxShadow).toBeUndefined();
+    expect(hostsById("tasks-sidebar-shadow")).toHaveLength(1);
+    expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-bottom")[0]!.props.style)).toMatchObject({ height: 44,
+      experimental_backgroundImage: expect.stringContaining("transparent 100%") });
     layOut(1600);
     expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
     expect(StyleSheet.flatten(hostsById("sidebar-stat-label-running")[0]!.props.style).fontSize).toBe(Math.round(12 * base / 14));
@@ -3579,6 +3946,8 @@ describe("Tasks board, desktop", () => {
         expect(handle().props.onStartShouldSetPanResponder()).toBe(true);
         handle().props.onPanResponderGrant();
       });
+      expect(StyleSheet.flatten(hostsById("floating-sidebar-grabber")[0]!.props.style)).toMatchObject({ opacity: 1, backgroundColor: sidebarThemeColors.accent });
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.accent);
       expect(handleSetJSResponder).toHaveBeenCalledWith(expect.any(Number), true);
       expect(flushOperations).toHaveBeenCalledTimes(1);
       expect(width()).toBe(340);
@@ -3590,7 +3959,7 @@ describe("Tasks board, desktop", () => {
         expect(width()).toBe(340 - (x - 560));
         expect(hostsById("tasks-board-area")[0]!.props).toBe(board);
       }
-      for (const [x, expected] of [[600, 300], [660, 240], [700, 210], [740, 210], [680, 220]] as const) {
+      for (const [x, expected] of [[600, 300], [660, 240], [700, 240], [740, 240], [680, 240]] as const) {
         act(() => handle().props.onPanResponderMove(event(x)));
         expect(width()).toBe(expected);
         expect(panel()).toBe(mountedPanel);
@@ -3601,8 +3970,9 @@ describe("Tasks board, desktop", () => {
         if (finish === "release") handle().props.onPanResponderRelease(event(680));
         else handle().props.onPanResponderTerminate();
       });
-      const saved = finish === "release" ? 220 : 340;
+      const saved = finish === "release" ? 240 : 340;
       expect(width()).toBe(saved);
+      expect(StyleSheet.flatten(hostsById("tasks-sidebar-rule-top")[0]!.props.style).experimental_backgroundImage).toContain(sidebarThemeColors.border);
       act(() => {
         handle().props.onStartShouldSetPanResponderCapture(event(900 - saved));
         expect(handle().props.onStartShouldSetPanResponder()).toBe(true);
@@ -3633,7 +4003,7 @@ describe("Tasks board, desktop", () => {
     expect(StyleSheet.flatten(panel.props.style)).not.toHaveProperty("transform");
     expect(StyleSheet.flatten(motion.props.style)).not.toHaveProperty("width");
     const event = (pageX: number) => ({ nativeEvent: { pageX } });
-    expect(handle().props.accessibilityValue.min).toBe(210);
+    expect(handle().props.accessibilityValue.min).toBe(240);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 3, dy: 0 })).toBe(false);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 8, dy: 20 })).toBe(false);
     expect(handle().props.onMoveShouldSetPanResponder({}, { dx: 8, dy: 0 })).toBe(true);
@@ -3644,7 +4014,7 @@ describe("Tasks board, desktop", () => {
     act(() => handle().props.onPanResponderMove(event(0)));
     expect(width()).toBe(480);
     act(() => handle().props.onPanResponderMove(event(800)));
-    expect(width()).toBe(210);
+    expect(width()).toBe(240);
     act(() => handle().props.onPanResponderRelease(event(450)));
     expect(width()).toBe(390);
     expect(readSidebarPreference()).toMatchObject({ width: 380, floatingWidth: 390 });
@@ -3665,6 +4035,17 @@ describe("Tasks board, desktop", () => {
     layOut(900);
     toggleSidebarControl();
     expect(width()).toBe(410);
+    act(() => {
+      handle().props.onStartShouldSetPanResponderCapture(event(500));
+      handle().props.onPanResponderGrant();
+    });
+    act(() => handle().props.onPanResponderRelease(event(800)));
+    expect(width()).toBe(240);
+    expect(readSidebarPreference().floatingWidth).toBe(240);
+    act(() => { renderer!.unmount(); renderer = TestRenderer.create(screen(false)); });
+    layOut(900);
+    toggleSidebarControl();
+    expect(width()).toBe(240);
   });
 
   it("uses the desktop handle for the web floating sidebar", () => {
@@ -3673,7 +4054,7 @@ describe("Tasks board, desktop", () => {
     toggleSidebarControl();
     expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).width).toBe(380);
     expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).right).toBe(12);
-    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).paddingLeft).toBe(10);
+    expect(StyleSheet.flatten(hostsById("sidebar-floating")[0]!.props.style).paddingLeft).toBe(12);
     expect(hostsById("sidebar-resize")).toHaveLength(1);
     expect(hostsById("floating-sidebar-resize")).toHaveLength(0);
   });
@@ -3705,7 +4086,6 @@ describe("Tasks board, desktop", () => {
       select();
       const panel = () => hostsById("sidebar-floating")[0]!;
       const width = () => StyleSheet.flatten(panel().props.style).width;
-      const grabberOpacity = () => StyleSheet.flatten(hostsById("sidebar-resize-grabber")[0]!.props.style).opacity;
       const laneWidths = () => LANE_ORDER.map((id) => StyleSheet.flatten(hostsById(`lane-surface-${id}`)[0]!.props.style).width);
       const originalWidths = laneWidths();
       expect(width()).toBe(380);
@@ -3715,11 +4095,7 @@ describe("Tasks board, desktop", () => {
       expect(floatingStyle).toEqual(inlineStyle);
       expect(StyleSheet.flatten(hostsById("sidebar-slot")[0]!.props.style)).toMatchObject({ top: 0, bottom: 0 });
       expect(hostsById("sidebar-inline")).toHaveLength(0);
-      act(() => panel().props.onPointerEnter());
-      expect(grabberOpacity()).toBe(0.5);
       act(() => hostsById("sidebar-resize")[0]!.props.onPointerDown({ nativeEvent: { pageX: 1000, clientY: 200 } }));
-      act(() => panel().props.onPointerLeave());
-      expect(grabberOpacity()).toBe(0.5);
       for (const [pageX, expected] of [[0, 800], [2000, 260], [950, 430]] as const) {
         act(() => listeners.get("pointermove")!({ pageX, clientY: 200 }));
         act(() => { vi.advanceTimersByTime(16); });
@@ -3727,7 +4103,6 @@ describe("Tasks board, desktop", () => {
         expect(laneWidths()).toEqual(originalWidths);
       }
       act(() => listeners.get("pointerup")!({ pageX: 950, clientY: 200 }));
-      expect(grabberOpacity()).toBe(0);
       expect(readSidebarPreference()).toMatchObject({ open: false, width: 430 });
       expect(listeners.has("pointermove")).toBe(false);
       expect(listeners.has("pointerup")).toBe(false);
@@ -3771,6 +4146,37 @@ describe("Tasks board, desktop", () => {
     expect(renderer!.root.findByType(TaskDetailCards).props.card.id).toBe("sample-child-1");
     expect(host.toast).not.toHaveBeenCalled();
     expect(openAgent).not.toHaveBeenCalled();
+    // The parent whose row it was is one press back, as after a jump from the parent's details.
+    expect(hostsById("detail-back")[0]!.props.accessibilityLabel).toContain(parent.props.card.title);
+    act(() => hostsById("detail-back")[0]!.props.onPress());
+    expect(renderer!.root.findByType(TaskDetailCards).props.card.id).toBe("sample-running");
+    expect(hostsById("detail-back")).toHaveLength(0);
+  });
+
+  it("shows a folded historical subtask in the archived parent's details", async () => {
+    const handle = (data as unknown as { __handle: { byId: Map<string, TaskCard>; lanes: Record<string, { cards: TaskCard[] }> } }).__handle;
+    const sample = handle.byId.get("sample-done")!;
+    const parent: TaskCard = { ...sample, id: "history-parent", title: "Historical parent", lane: "archived", status: "archived", archived: "agent", children: [] };
+    const child: TaskCard = { ...sample, id: "history-child", title: "Historical child", lane: "archived", status: "archived", archived: "agent", parent: { id: parent.id, title: parent.title, missing: false, archived: false, detached: true } };
+    const before = handle.lanes.archived!.cards;
+    handle.lanes.archived!.cards = [parent, child];
+    handle.byId.set(parent.id, parent);
+    handle.byId.set(child.id, child);
+    host.settings = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, showArchived: true } };
+    try {
+      act(() => { renderer = TestRenderer.create(screen(false, { sub: "1" })); });
+      await act(async () => { await deviceTasksStore().update({ showArchived: true }); });
+      layOut(2400);
+      const shown = cards().find((card) => card.props.card.id === parent.id)!;
+      expect(shown.props.card.children.map((row: { id: string }) => row.id)).toEqual([child.id]);
+      act(() => shown.props.onSelect(shown.props.card));
+      expect(renderer!.root.findByType(TaskDetailCards).props.card.children.map((row: { id: string }) => row.id)).toEqual([child.id]);
+      expect(handle.byId.get(parent.id)?.children).toEqual([]);
+    } finally {
+      handle.lanes.archived!.cards = before;
+      handle.byId.delete(parent.id);
+      handle.byId.delete(child.id);
+    }
   });
 
   it("hands the cards Unarchive when the host has the CLI", async () => {
@@ -3786,6 +4192,153 @@ describe("Tasks board, desktop", () => {
     // The phone's cards too, through the guard that drops a tap ending a swipe.
     await act(async () => renderer!.update(screen(true)));
     expect(cards()[0]!.props.onUnarchive).toEqual(expect.any(Function));
+  });
+
+  it("shows pending state immediately on card Unarchive and updates FlatList extraData while checking availability and running the RPC", async () => {
+    const handle = (data as unknown as { __handle: { lanes: Record<string, { id: string; cards: TaskCard[]; hasMore: boolean; loading: boolean }>; byId: Map<string, TaskCard> } }).__handle;
+    const sample = handle.byId.get("sample-done")!;
+    const archived: TaskCard = { ...sample, id: "archived-search-card", title: "设计统一风格", lane: "archived", status: "archived", archived: "agent", children: [] };
+    const before = handle.lanes.archived!.cards;
+    handle.lanes.archived!.cards = [archived];
+    handle.byId.set(archived.id, archived);
+    host.canStop = true;
+    host.settings = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, showArchived: true } };
+    let finishCheck: ((value: unknown) => void) | null = null;
+    let finishUnarchive: ((value: unknown) => void) | null = null;
+    let checkCalls = 0;
+    let unarchiveCalls = 0;
+    host.rpc = (name, input) => {
+      if (name === "tasks.capabilities") return Promise.resolve({ stop: true, read: true });
+      if (name === "tasks.availability") {
+        const ids = Array.isArray((input as { agentIds?: unknown }).agentIds) ? (input as { agentIds: string[] }).agentIds : [];
+        if (ids.length === 1 && ids[0] === archived.id) {
+          checkCalls += 1;
+          if (finishCheck === null) {
+            return new Promise((resolve) => {
+              finishCheck = resolve;
+            });
+          }
+        }
+        return Promise.resolve({ entries: ids.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) });
+      }
+      if (name === "tasks.unarchive") {
+        unarchiveCalls += 1;
+        return new Promise((resolve) => {
+          finishUnarchive = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, error: null });
+    };
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(screen(false, { q: "设计" }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await deviceTasksStore().update({ showArchived: true });
+      });
+      layOut(2400);
+      const archivedList = () =>
+        renderer!.root
+          .findAll((node) => (node.type as unknown) === "FlatList")
+          .find((list) => (list.props.data as TaskCard[]).some((item) => item.id === archived.id))!;
+      const card = () => cards().find((item) => item.props.card.id === archived.id)!;
+      const extraBefore = archivedList().props.extraData;
+      expect(card().props.unarchivePending).toBe(false);
+      // Pressing Unarchive must show pending right away, even while the availability pre-check is still in flight.
+      await act(async () => {
+        card().props.onUnarchive!(archived.id);
+        await Promise.resolve();
+      });
+      expect(card().props.unarchivePending).toBe(true);
+      expect(archivedList().props.extraData).not.toBe(extraBefore);
+      // A second press during the availability pre-check is ignored.
+      await act(async () => {
+        card().props.onUnarchive!(archived.id);
+        await Promise.resolve();
+      });
+      expect(checkCalls).toBe(1);
+      // After availability passes, the unarchive RPC is in flight and pending stays true.
+      const extraChecking = archivedList().props.extraData;
+      await act(async () => {
+        finishCheck!({ entries: [{ agentId: archived.id, availability: { issue: null, blocked: {} } }] });
+        for (let index = 0; index < 4; index += 1) await Promise.resolve();
+      });
+      expect(unarchiveCalls).toBe(1);
+      expect(finishUnarchive).not.toBeNull();
+      expect(card().props.unarchivePending).toBe(true);
+      expect(archivedList().props.extraData).not.toBe(extraBefore);
+      // Once the RPC finishes, pending clears and FlatList extraData changes so virtualized cells re-render.
+      await act(async () => {
+        finishUnarchive!({ ok: true, error: null });
+        for (let index = 0; index < 6; index += 1) await Promise.resolve();
+      });
+      expect(card().props.unarchivePending).toBe(false);
+      expect(archivedList().props.extraData).not.toBe(extraChecking);
+    } finally {
+      handle.lanes.archived!.cards = before;
+      handle.byId.delete(archived.id);
+    }
+  });
+
+  it("updates phone FlatList extraData when Unarchive becomes pending", async () => {
+    const handle = (data as unknown as { __handle: { lanes: Record<string, { id: string; cards: TaskCard[]; hasMore: boolean; loading: boolean }>; byId: Map<string, TaskCard> } }).__handle;
+    const sample = handle.byId.get("sample-done")!;
+    const archived: TaskCard = { ...sample, id: "archived-phone-card", title: "设计统一风格", lane: "archived", status: "archived", archived: "agent", children: [] };
+    const before = handle.lanes.archived!.cards;
+    handle.lanes.archived!.cards = [archived];
+    handle.byId.set(archived.id, archived);
+    host.canStop = true;
+    host.settings = { ...DEFAULT_TASKS_SETTINGS, board: { ...DEFAULT_TASKS_SETTINGS.board, showArchived: true } };
+    let finishUnarchive: ((value: unknown) => void) | null = null;
+    host.rpc = (name, input) => {
+      if (name === "tasks.capabilities") return Promise.resolve({ stop: true, read: true });
+      if (name === "tasks.availability") {
+        const ids = Array.isArray((input as { agentIds?: unknown }).agentIds) ? (input as { agentIds: string[] }).agentIds : [];
+        return Promise.resolve({ entries: ids.map((agentId) => ({ agentId, availability: { issue: null, blocked: {} } })) });
+      }
+      if (name === "tasks.unarchive") {
+        return new Promise((resolve) => {
+          finishUnarchive = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, error: null });
+    };
+    try {
+      await act(async () => {
+        renderer = TestRenderer.create(screen(true, { q: "设计" }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await deviceTasksStore().update({ showArchived: true });
+      });
+      // Switch phone tab to archived lane.
+      await act(async () => {
+        renderer!.root.findByProps({ testID: "phone-stat-archived" }).props.onPress();
+        await Promise.resolve();
+      });
+      const archivedList = () =>
+        renderer!.root
+          .findAll((node) => (node.type as unknown) === "FlatList")
+          .find((list) => (list.props.data as TaskCard[]).some((item) => item.id === archived.id))!;
+      const card = () => cards().find((item) => item.props.card.id === archived.id)!;
+      const extraBefore = archivedList().props.extraData;
+      expect(card().props.unarchivePending).toBe(false);
+      await act(async () => {
+        card().props.onUnarchive!(archived.id);
+        for (let index = 0; index < 4; index += 1) await Promise.resolve();
+      });
+      expect(card().props.unarchivePending).toBe(true);
+      expect(archivedList().props.extraData).not.toBe(extraBefore);
+      await act(async () => {
+        finishUnarchive!({ ok: true, error: null });
+        for (let index = 0; index < 6; index += 1) await Promise.resolve();
+      });
+      expect(card().props.unarchivePending).toBe(false);
+    } finally {
+      handle.lanes.archived!.cards = before;
+      handle.byId.delete(archived.id);
+    }
   });
 
   it("does not open an archived task, whose tab Paseo would drop for another, and says why", async () => {
@@ -3953,6 +4506,42 @@ describe("Tasks board, desktop", () => {
     } finally {
       act(() => renderer?.unmount());
       renderer = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["selected", "virtual", "dom"])("hands the %s card each of its menu's letters, with no menu open", (mode) => {
+    try {
+      const browser = renderFocusBoard();
+      const dispatchEvent = vi.fn();
+      const node = { inBoard: true, dispatchEvent, getBoundingClientRect: () => ({ left: 80, top: 120 }) };
+      const lookup = vi.fn(() => node);
+      Object.assign(browser.doc, { getElementById: lookup });
+      vi.stubGlobal("MouseEvent", class {
+        constructor(public type: string, init: object) { Object.assign(this, init); }
+      });
+      // The board owns its keys while focus is in it: an open details panel in another pane yields R, W, F.
+      expect(browser.board().props.dataSet).toMatchObject({ bckeyowner: "tasks-board" });
+      // No card in hand: the letters are left to the page.
+      expect(browser.key("u").preventDefault).not.toHaveBeenCalled();
+      const selected = cards().find((card) => card.props.card.id === "sample-running")!;
+      if (mode === "selected") act(() => selected.props.onSelect(selected.props.card));
+      if (mode === "virtual") browser.key("j");
+      if (mode === "dom") browser.focus("sample-done");
+      const id = mode === "selected" ? selected.props.card.id : mode === "dom" ? "sample-done" : cards().find((card) => card.props.focused)!.props.card.id;
+      for (const key of ["u", "n", "a", "r", "t", "o", "b", "i", "c", "w", "p", "f", "s", "U", "A"]) {
+        dispatchEvent.mockClear();
+        expect(browser.key(key).preventDefault).toHaveBeenCalledOnce();
+        expect(lookup).toHaveBeenLastCalledWith(`task-card-${id}`);
+        expect(dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "contextmenu", bcMenuShortcut: key.toLowerCase() }));
+      }
+      dispatchEvent.mockClear();
+      // Modifiers, repeats and composition run nothing; Shift+A and Shift+S are the toolbar's.
+      for (const flags of [{ repeat: true }, { isComposing: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) browser.key("u", false, flags);
+      for (const key of ["A", "S"]) act(() => { browser.key(key, false, { shiftKey: true }); });
+      expect(dispatchEvent).not.toHaveBeenCalled();
+    } finally {
+      act(() => renderer?.unmount());
       vi.unstubAllGlobals();
     }
   });
@@ -4264,7 +4853,7 @@ describe("Tasks board, desktop", () => {
     expect(named(controls())).toEqual(["Agent", "Labels", "Project", "Workspace"]);
     expect(named(view("filter-bar-end"))).toContain("Sort");
 
-    // Restoring five labels also restores each chevron and rectangular padding: 5 * (40 + 27) = 335.
+    // All five labels measure 40pt, including Sort in the end group.
     const hidden = view("filter-bar-words");
     expect(hidden.props["aria-hidden"]).toBe(true);
     expect(StyleSheet.flatten(hidden.props.style)).toMatchObject({ position: "absolute", opacity: 0 });
@@ -4285,8 +4874,13 @@ describe("Tasks board, desktop", () => {
     lay(group(), { width: 675 });
     expect(words()).toEqual([]);
     expect(dividers()).toHaveLength(0);
-    // 300 + 335 + 3 * (1 + 8 + 10), plus the 12pt slack, fits at 704.
+    // At 704 the old estimate restored labels even though the expanded row needs 712.
     lay(group(), { width: 704 });
+    expect(words()).toEqual([]);
+    // Each 95pt labeled button replaces a 24pt icon. Include the dividers and 12pt slack.
+    lay(group(), { width: 723 });
+    expect(words()).toEqual([]);
+    lay(group(), { width: 724 });
     expect(words()).toEqual(expect.arrayContaining(["Project", "Labels"]));
     expect(dividers()).toHaveLength(3);
     expect(renderer!.root.findAll((node) => node.props.testID === "filter-bar-words")).toHaveLength(0);
@@ -4381,7 +4975,7 @@ describe("Tasks board, sorting", () => {
     expect(menuOption(strings.emptyGroups.row)).toBeDefined();
     expect(menuOption("Claude")).toBeDefined();
     const rowStyle = StyleSheet.flatten(menuOption("Claude").props.style);
-    expect(rowStyle).toMatchObject({ paddingHorizontal: 8, marginHorizontal: 10, gap: 8 });
+    expect(rowStyle).toMatchObject({ paddingHorizontal: 8, marginHorizontal: 4, gap: 10 });
     for (const [tip, width] of [[strings.tips.project, 280], [strings.tips.workspace, 260], [strings.tips.labels, 200]] as const) {
       toggle(tip);
       expect(StyleSheet.flatten(hostsById("menu-panel")[0]!.props.style).width).toBe(Math.min(Math.round(width * base / 14), 390 - 16));
@@ -5214,23 +5808,23 @@ describe("Tasks board, toolbar tips", () => {
         "Filter by workspace",
         "Filter by Agent",
         "Filter by label",
-        "Hide subtasks (S)",
+        "Hide subtasks (⇧S)",
         "How far back Done and Archived reach",
-        "Show the archived lane (A)",
+        "Show the archived lane (⇧A)",
         "Order the cards in each lane",
         "Lanes · Default",
       ]),
     );
     const toggle = renderer!.root.findAll((node) => (node.type as unknown) === "Pressable" && node.props.testID === "archived-lane-toggle")[0]!;
     await act(async () => toggle.props.onPress());
-    expect(tips()).toContain("Hide the archived lane (A)");
-    expect(tips()).not.toContain("Show the archived lane (A)");
+    expect(tips()).toContain("Hide the archived lane (⇧A)");
+    expect(tips()).not.toContain("Show the archived lane (⇧A)");
     const subtasks = renderer!.root.findAll((node) => (node.type as unknown) === "Pressable" && node.props.testID === "subtasks-toggle")[0]!;
     expect(subtasks.find((node) => (node.type as unknown) === "Icon").props).toMatchObject({ name: "Network", color: "#1b1b1f" });
     act(() => subtasks.props.onPress());
     expect(hostsById("subtasks-toggle")[0]!.find((node) => (node.type as unknown) === "Icon").props).toMatchObject({ name: "ListTree", color: "#1b1b1f" });
-    expect(tips()).toContain("Show subtasks (S)");
-    expect(tips()).not.toContain("Hide subtasks (S)");
+    expect(tips()).toContain("Show subtasks (⇧S)");
+    expect(tips()).not.toContain("Hide subtasks (⇧S)");
     // An open menu covers its button's tip.
     const project = renderer!.root.find((node) => (node.type as unknown) === "Pressable" && node.props.dataSet?.bctip === "Filter by project");
     act(() => project.props.onPress());
@@ -5308,23 +5902,23 @@ describe("mobile toolbar press feedback", () => {
     const event = { nativeEvent: { pageX: 100, pageY: 100, identifier: 0 } };
     for (const id of ids) {
       const button = () => hostsById(id)[0]!;
-      const shadow = () => phone && id !== "phone-sort-hint"
-        ? StyleSheet.flatten(button().find((node) => (node.type as unknown) === "View").props.style).boxShadow
-        : StyleSheet.flatten(button().props.style).boxShadow;
-      expect(shadow(), id).toBeFalsy();
+      const fill = () => phone && id !== "phone-sort-hint"
+        ? StyleSheet.flatten(button().find((node) => (node.type as unknown) === "View").props.style).backgroundColor
+        : StyleSheet.flatten(button().props.style).backgroundColor;
+      const rest = fill();
       await act(async () => { button().props.onPressIn(event); button().props.onTouchStart(event); });
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-      expect(StyleSheet.flatten(button().props.style).transform, id).toEqual([{ scale: 1.03 }]);
-      expect(shadow(), id).toBeTruthy();
+      expect(StyleSheet.flatten(button().props.style).transform, id).toBeUndefined();
+      expect(fill(), id).toBe(hoverFill(taskTokens(theme).surface0, taskTokens(theme).foreground, false, true));
       await act(async () => { button().props.onPressOut(event); button().props.onTouchEnd(event); });
-      expect(shadow(), id).toBeFalsy();
+      expect(fill(), id).toBe(rest);
     }
     const toggle = () => hostsById(phone ? "phone-subtasks" : "subtasks-toggle")[0]!;
     const before = toggle().props.accessibilityState.selected;
     await act(async () => { toggle().props.onPressIn(event); toggle().props.onTouchStart(event); toggle().props.onTouchMove({ nativeEvent: { ...event.nativeEvent, pageY: 108 } }); toggle().props.onPressOut(event); toggle().props.onTouchEnd(event); toggle().props.onPress(event); });
     expect(toggle().props.accessibilityState.selected).toBe(before);
     await act(async () => { toggle().props.onPressIn(event); toggle().props.onTouchStart(event); toggle().props.onPressOut(event); toggle().props.onTouchEnd(event); });
-    expect(StyleSheet.flatten(toggle().props.style).transform).toEqual([{ scale: 1.03 }]);
+    expect(StyleSheet.flatten(toggle().props.style).transform).toBeUndefined();
     await act(async () => toggle().props.onPress(event));
     expect(toggle().props.accessibilityState.selected).toBe(!before);
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
@@ -5336,8 +5930,8 @@ describe("mobile toolbar press feedback", () => {
       for (const id of ["phone-search-clear", "search-full-conversation-toggle"]) {
         const button = () => hostsById(id)[0]!;
         await act(async () => { button().props.onPressIn(event); button().props.onTouchStart(event); await vi.advanceTimersByTimeAsync(100); });
-        expect(StyleSheet.flatten(button().props.style).transform, id).toEqual([{ scale: 1.03 }]);
-        expect(StyleSheet.flatten(button().props.style).boxShadow, id).toBeTruthy();
+        expect(StyleSheet.flatten(button().props.style).transform, id).toBeUndefined();
+        expect(StyleSheet.flatten(button().props.style).backgroundColor, id).toBe(hoverFill(taskTokens(theme).surface0, taskTokens(theme).foreground, false, true));
         await act(async () => { button().props.onPressOut(event); button().props.onTouchEnd(event); });
       }
     }
@@ -5488,7 +6082,7 @@ describe("F2: tablet overlays outside toolbar AX bounds", () => {
     expect(hostsById("tablet-search-toggle")).toHaveLength(0);
     expect(hostsById("tablet-toolbar-search")).toHaveLength(1);
     expect(hostParentOf(hostsById("tablet-toolbar-search-group")[0]!)?.props.testID).toBe("tablet-toolbar-start");
-    expect(StyleSheet.flatten(hostsById("search-full-conversation-toggle")[0]!.props.style)).toMatchObject({ borderWidth: 0, borderRadius: 7 });
+    expect(StyleSheet.flatten(hostsById("search-full-conversation-toggle")[0]!.props.style)).toMatchObject({ borderWidth: 0, borderRadius: 16 });
     const fullSearchIcon = hostsById("search-full-conversation-toggle")[0]!.findAll((node) => node.props.icon?.svg)[0]!;
     expect(fullSearchIcon.props.size).toBe(18);
   });
@@ -5721,8 +6315,8 @@ describe("Tasks board, tablet filters", () => {
     for (const button of buttons) {
       const style = StyleSheet.flatten(button.props.style);
       expect(style.height).toBe(Math.round(32 * Math.max(1, base / 14)));
-      expect(style.minWidth).toBe(Math.round(32 * Math.max(1, base / 14)));
-      expect(style.borderRadius).toBe(7);
+      expect(style.width).toBe(Math.round(32 * Math.max(1, base / 14)));
+      expect(style.borderRadius).toBe(style.height / 2);
       const icon = button.find((node) => button.props.testID === "sidebar-switch" ? typeof node.type === "string" && node.props.testID === "panel-mark" : (node.type as unknown) === "Icon");
       expect(StyleSheet.flatten(hostParentOf(icon)!.props.style)).toMatchObject({ width: 18, height: 18 });
     }
@@ -6417,6 +7011,44 @@ describe("Tasks board, the 1 s clock", () => {
 });
 
 describe("Tasks board, phone", () => {
+  it.each(["ios", "android"].flatMap((os) => ["en", "zh"].flatMap((language) => [14, 21].map((base) => ({ os, language, base })))))
+  ("$os $language UI $base keeps the phone update dot at the bottom right without replacing the filter badge", async ({ os, language, base }) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    updateEnhancerPreferences({ language: language as "en" | "zh" });
+    const openSettings = vi.fn(); setTasksSettingsOpener(openSettings);
+    host.agentUpdates = { state: "done", entries: [{ provider: "codex", status: "available", updateAvailable: true }], error: null };
+    await act(async () => { renderer = TestRenderer.create(screen(true, { agent: "codex" }, { ...(theme as object), typography: { fontSize: { ui: base } } })); });
+    const anchor = hostsById("phone-more-container")[0]!;
+    const more = hostsById("phone-more")[0]!;
+    // The existing active-filter count remains visible alongside the separate update indicator.
+    expect(textOf(more)).toContain("1");
+    const badgeText = more.find((node) => (node.type as unknown) === "Text" && node.props.children === 1);
+    const badge = hostParentOf(badgeText)!;
+    const dot = hostsById("phone-more-update-dot")[0]!;
+    const frames = measureHostTree(anchor, { width: 44 });
+    const point = frames.get(dot)!; const count = frames.get(badge)!;
+    expect(point.width).toBe(4); expect(point.height).toBe(4);
+    expect(point.top + point.height).toBe(34);
+    expect(point.left + point.width).toBe(frames.get(anchor)!.left + 33);
+    expect(dot.props.style.backgroundColor).toBe("#da4738");
+    expect(point.left + point.width <= count.left || point.top >= count.top + count.height).toBe(true);
+    act(() => more.props.onPress());
+    const settings = hostsById("filter-sheet-settings")[0]!;
+    const settingsDot = hostsById("filter-sheet-settings-update-dot")[0]!;
+    const footer = hostsById("filter-sheet-footer")[0]!;
+    for (const width of [320, 390]) {
+      const layout = measureHostTree(footer, { width });
+      const button = layout.get(settings)!; const indicator = layout.get(settingsDot)!;
+      const label = layout.get(hostsById("filter-sheet-settings-label")[0]!)!;
+      expect(indicator.width).toBe(4); expect(indicator.height).toBe(4);
+      expect(Math.abs(indicator.top + 2 - (label.top + label.height / 2))).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(indicator.left - (label.left + label.width) - 4)).toBeLessThanOrEqual(0.5);
+      expect(indicator.left + 4).toBeLessThanOrEqual(button.left + button.width);
+      expect(button.left + button.width).toBeLessThanOrEqual(width);
+    }
+    act(() => settings.props.onPress()); expect(openSettings).toHaveBeenCalledOnce();
+  });
+
   it("puts settings to the right of reset and opens it", () => {
     const openSettings = vi.fn();
     setTasksSettingsOpener(openSettings);
@@ -6673,6 +7305,90 @@ describe("Tasks board, phone", () => {
     expect(pressable("Running 2").props.accessibilityState).toEqual({ selected: true });
   });
 
+  it.each(["ios", "android"])("restores the phone tabs and each lane after a screen remount on %s", (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const scrollTo = vi.fn();
+    const scrollToOffset = vi.fn();
+    const create = () => TestRenderer.create(screen(true), { createNodeMock: (element) => element.type === "ScrollView" ? { scrollTo } : element.type === "FlatList" ? { scrollToOffset } : null });
+    const list = (id: string) => hostsById(`phone-lane-${id}`)[0]!.find((node) => (node.type as unknown) === "FlatList");
+    const tabs = () => hostParentOf(hostsById("phone-stat-running")[0]!)!;
+    const scroll = (id: string, y: number) => list(id).props.onScroll({ nativeEvent: { contentOffset: { x: 0, y }, contentSize: { height: 1800 }, layoutMeasurement: { height: 500 } } });
+    act(() => { renderer = create(); });
+    act(() => { scroll("needs_input", 240); scroll("running", 420); tabs().props.onScroll({ nativeEvent: { contentOffset: { x: 75, y: 0 } } }); });
+    act(() => pressable("Running 2").props.onPress());
+    act(() => renderer!.unmount());
+    scrollTo.mockClear();
+    scrollToOffset.mockClear();
+    act(() => { renderer = create(); });
+    if (os === "ios") {
+      // iOS reports no event for a mount's contentOffset: each list scrolls there once it is mounted, without animating.
+      expect(list("needs_input").props.contentOffset).toBeUndefined();
+      expect(list("running").props.contentOffset).toBeUndefined();
+      expect(scrollToOffset.mock.calls).toEqual([[{ offset: 240, animated: false }], [{ offset: 420, animated: false }]]);
+      // Its scroll event ends the restore; later renders do not scroll again.
+      act(() => { scroll("needs_input", 240); scroll("running", 420); });
+      act(() => renderer!.update(screen(true)));
+      expect(scrollToOffset).toHaveBeenCalledTimes(2);
+    } else {
+      expect(list("needs_input").props.contentOffset).toEqual({ x: 0, y: 240 });
+      expect(list("running").props.contentOffset).toEqual({ x: 0, y: 420 });
+      expect(scrollToOffset).not.toHaveBeenCalled();
+    }
+    expect(tabs().props.contentOffset).toEqual({ x: 75, y: 0 });
+    const running = () => hostsById("phone-stat-running")[0]!;
+    const row = () => running().find((node) => node !== running() && typeof node.type === "string" && typeof node.props.onLayout === "function");
+    act(() => {
+      hostParentOf(tabs())!.props.onLayout({ nativeEvent: { layout: { width: 200 } } });
+      running().props.onLayout({ nativeEvent: { layout: { x: 80, width: 100 } } });
+      row().props.onLayout({ nativeEvent: { layout: { x: 0, width: 100 } } });
+    });
+    act(() => running().props.onLayout({ nativeEvent: { layout: { x: 90, width: 100 } } }));
+    expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ animated: true }));
+  });
+
+  it("measures a lane restored at its end from the restored offset on ios", () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
+    const list = () => hostsById("phone-lane-running")[0]!.find((node) => (node.type as unknown) === "FlatList");
+    const bottom = () => hostsById("phone-lane-running")[0]!.findAll((node) => typeof node.type === "string" && node.props.testID === "phone-scroll-bottom");
+    const scrollToOffset = vi.fn();
+    const create = () => TestRenderer.create(screen(true), { createNodeMock: (element) => element.type === "FlatList" ? { scrollToOffset } : null });
+    act(() => { renderer = create(); });
+    act(() => pressable("Running 2").props.onPress());
+    act(() => list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 500 } } }));
+    act(() => renderer!.unmount());
+    act(() => { renderer = create(); });
+    expect(scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 900, animated: false });
+    // Measured before the restore's scroll event comes: from the restored offset, not 0.
+    act(() => hostParentOf(list())!.props.onLayout({ nativeEvent: { layout: { height: 500 } } }));
+    act(() => list().props.onContentSizeChange(390, 1400));
+    expect(bottom()).toHaveLength(0);
+  });
+
+  it("leaves a lane emptied while away at its top on ios", () => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "ios";
+    const list = () => hostsById("phone-lane-running")[0]!.find((node) => (node.type as unknown) === "FlatList");
+    const scrollToOffset = vi.fn();
+    const create = () => TestRenderer.create(screen(true), { createNodeMock: (element) => element.type === "FlatList" ? { scrollToOffset } : null });
+    act(() => { renderer = create(); });
+    act(() => pressable("Running 2").props.onPress());
+    act(() => list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 600 }, contentSize: { height: 1400 }, layoutMeasurement: { height: 500 } } }));
+    act(() => renderer!.unmount());
+    const handle = (data as unknown as { __handle: { lanes: Record<string, { cards: TaskCard[] }> } }).__handle;
+    const saved = handle.lanes;
+    try {
+      handle.lanes = { ...saved, running: { ...saved.running!, cards: [] } };
+      act(() => { renderer = create(); });
+      expect(scrollToOffset).not.toHaveBeenCalled();
+      handle.lanes = saved;
+      act(() => renderer!.update(screen(true)));
+      act(() => renderer!.unmount());
+      act(() => { renderer = create(); });
+      expect(scrollToOffset).not.toHaveBeenCalled();
+    } finally {
+      handle.lanes = saved;
+    }
+  });
+
   it.each(["ios", "android", "web"])("%s scrolls only when the selected tab is pressed again", (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     const scrollToOffset = vi.fn();
@@ -6706,6 +7422,78 @@ describe("Tasks board, phone", () => {
     expect(pressable("Review 2").props.accessibilityState).toEqual({ selected: true });
     act(() => pager().props.onScrollEndDrag({ nativeEvent: { contentOffset: { x: 390, y: 0 } } }));
     expect(pressable("Running 2").props.accessibilityState).toEqual({ selected: true });
+  });
+
+  it("does not draw a lane's rows again as its list grows, unless it crosses two screens", () => {
+    act(() => { renderer = TestRenderer.create(screen(true)); });
+    const list = () => renderer!.root.findAll((node) => (node.type as unknown) === "FlatList")[0]!;
+    act(() => hostParentOf(list())!.props.onLayout({ nativeEvent: { layout: { height: 500 } } }));
+    act(() => list().props.onContentSizeChange(390, 600));
+    let rows = host.rowRenders;
+    // Each batch of mounted rows changes the measured height; the lane stays as it is drawn.
+    for (const height of [700, 820, 990]) act(() => list().props.onContentSizeChange(390, height));
+    expect(host.rowRenders).toBe(rows);
+    expect(hostsById("phone-scroll-actions")).toHaveLength(0);
+    // Past two screens the scroll actions show: that draws once.
+    rows = host.rowRenders;
+    act(() => list().props.onContentSizeChange(390, 1100));
+    expect(hostsById("phone-scroll-actions")).toHaveLength(1);
+    expect(host.rowRenders).toBeGreaterThan(rows);
+  });
+
+  it.each(["ios", "android"])("%s keeps the press-started pager animation free of subsequent offset prop writes", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    const scrollTo = vi.fn();
+    await act(async () => {
+      renderer = TestRenderer.create(screen(true), { createNodeMock: (element) => (element.props as { testID?: string }).testID === "phone-lane-pager" ? { scrollTo } : null });
+    });
+    const pager = () => renderer!.root.find((node) => (node.type as unknown) === "ScrollView" && node.props.testID === "phone-lane-pager");
+    act(() => pager().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+    const initialOffset = pager().props.contentOffset;
+    scrollTo.mockClear();
+    let selectedAtTurn: unknown;
+    scrollTo.mockImplementation(() => { selectedAtTurn = pressable("Running 2").props.accessibilityState; });
+    act(() => pressable("Running 2").props.onPress());
+    // The page turn started while the old lane was still the board's; the render found the pager there.
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 390, y: 0, animated: true });
+    expect(selectedAtTurn).toEqual({ selected: false });
+    expect(pressable("Running 2").props.accessibilityState).toEqual({ selected: true });
+    // Both native implementations apply changed offset props without animation.
+    // Observe the prop after the selected-lane render as well as the earlier command.
+    expect(pager().props.contentOffset).toEqual(initialOffset);
+    // A tab two lanes away is not mounted beside it: it jumps once the board draws it.
+    scrollTo.mockClear();
+    act(() => hostsById("phone-stat-done")[0]!.props.onPress());
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 390 * 3, y: 0, animated: false });
+    expect(pager().props.contentOffset).toEqual(initialOffset);
+  });
+
+  it.each(["ios", "android"])("%s initializes a remembered pager lane and uses commands for layout changes and swipe settlement", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    rememberLane("host-1", "done");
+    const scrollTo = vi.fn();
+    await act(async () => {
+      renderer = TestRenderer.create(screen(true), { createNodeMock: (element) => (element.props as { testID?: string }).testID === "phone-lane-pager" ? { scrollTo } : null });
+    });
+    const pager = () => hostsById("phone-lane-pager")[0]!;
+    const layout = (width: number, height = 600) => act(() => pager().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height } } }));
+    const initialOffset = pager().props.contentOffset;
+    expect(initialOffset).toEqual({ x: 390 * 3, y: 0 });
+    expect(scrollTo).not.toHaveBeenCalled();
+    layout(360);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 360 * 3, y: 0, animated: false });
+    expect(pager().props.contentOffset).toEqual(initialOffset);
+    scrollTo.mockClear();
+    layout(360, 590);
+    expect(scrollTo).not.toHaveBeenCalled();
+    // The native swipe is already at its destination; state must not send it another command.
+    act(() => pager().props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 360 * 2, y: 0 } } }));
+    expect(pressable("Review 2").props.accessibilityState).toEqual({ selected: true });
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(pager().props.contentOffset).toEqual(initialOffset);
+    layout(844, 390);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 844 * 2, y: 0, animated: false });
+    expect(pager().props.contentOffset).toEqual(initialOffset);
   });
 
   it.each(["ios", "android", "web"])("%s shows the bottom shortcut only when the active lane exceeds two viewports, and ends the list clear of it", (os) => {
@@ -6795,7 +7583,8 @@ describe("Tasks board, phone", () => {
     }
   });
 
-  it("jumps without animation when reduced motion is on", () => {
+  it.each(["ios", "android"])("%s jumps without animation when reduced motion is on", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     let onReduce: (enabled: boolean) => void = () => {};
     const addListener = AccessibilityInfo.addEventListener;
     const subscription = vi.spyOn(AccessibilityInfo, "addEventListener").mockImplementation(((name: string, listener: (enabled: boolean) => void) => {
@@ -6806,7 +7595,15 @@ describe("Tasks board, phone", () => {
     try {
       const scrollToOffset = vi.fn();
       const scrollToIndex = vi.fn();
-      act(() => { renderer = TestRenderer.create(screen(true), { createNodeMock: (element) => element.type === "FlatList" ? { scrollToOffset, scrollToIndex } : null }); });
+      const scrollTo = vi.fn();
+      await act(async () => { renderer = TestRenderer.create(screen(true), { createNodeMock: (element) => {
+        if ((element.props as { testID?: string }).testID === "phone-lane-pager") return { scrollTo };
+        return element.type === "FlatList" ? { scrollToOffset, scrollToIndex } : null;
+      } }); });
+      const pager = () => hostsById("phone-lane-pager")[0]!;
+      const initialOffset = pager().props.contentOffset;
+      act(() => pager().props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+      scrollTo.mockClear();
       act(() => onReduce(true));
       const list = renderer!.root.findAll((node) => (node.type as unknown) === "FlatList")[0]!;
       act(() => hostParentOf(list)!.props.onLayout({ nativeEvent: { layout: { height: 500 } } }));
@@ -6818,6 +7615,9 @@ describe("Tasks board, phone", () => {
       expect(scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
       expect(scrollToOffset).toHaveBeenLastCalledWith({ offset: 938, animated: false });
       expect(scrollToIndex).not.toHaveBeenCalled();
+      act(() => pressable("Running 2").props.onPress());
+      expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ x: 390, y: 0, animated: false });
+      expect(pager().props.contentOffset).toEqual(initialOffset);
     } finally {
       act(() => onReduce(false));
       subscription.mockRestore();
@@ -7034,6 +7834,9 @@ describe("Tasks board, phone", () => {
     const scroll = sheet.find((node) => (node.type as unknown) === "ScrollView" && node.props.testID === "filter-sheet-scroll");
     const footer = sheet.find((node) => (node.type as unknown) === "View" && node.props.testID === "filter-sheet-footer");
     expect(scroll.findAll((node) => node === footer)).toHaveLength(0);
+    // The footer and sections start on the sheet's 16 content line.
+    expect(StyleSheet.flatten(footer.props.style).paddingHorizontal).toBe(16);
+    expect(StyleSheet.flatten(hostsById("filter-sheet-workspace-header")[0]!.props.style).paddingHorizontal).toBe(16);
     expect(textOf(footer)).toMatch(/^ResetShow \d+ tasks?$/);
     const fields = sheet.find((node) => (node.type as unknown) === "View" && node.props.testID === "sort-fields");
     act(() => fields.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 512 } } }));
@@ -7098,7 +7901,11 @@ describe("Tasks board, phone", () => {
     await act(async () => { finish("done"); });
     expect(list().props.refreshing).toBe(false);
     const more = hostsById("phone-more")[0]!;
-    expect(more.find((node) => (node.type as unknown) === "Icon").props.name).toBe("MoreVertical");
+    const dots = hostsById("phone-more-dot");
+    expect(dots).toHaveLength(3);
+    for (const dot of dots) {
+      expect(dot.props.style).toMatchObject({ width: 3, height: 3, borderRadius: 1.5, backgroundColor: "#1b1b1f" });
+    }
     act(() => more.props.onPress());
     expect(hostsById("filter-sheet-refresh")).toHaveLength(0);
     expect(hostsById("filter-sheet-scroll")).toHaveLength(1);
@@ -7287,10 +8094,55 @@ describe("Tasks board, phone", () => {
     expect(openAgent).not.toHaveBeenCalled();
   });
 
+  it("closes the phone details sheet when its content leaves for translation settings", () => {
+    act(() => { renderer = TestRenderer.create(screen(true)); });
+    act(() => cards()[0]!.props.onSelect(cards()[0]!.props.card));
+    const sheet = renderer!.root.find((node) => typeof node.type === "function" && node.type.name === "DetailsSheetContent");
+    expect(renderer!.root.findAll((node) => (node.type as unknown) === "Modal")).toHaveLength(1);
+    act(() => sheet.props.onCloseSheet());
+    expect(renderer!.root.findAll((node) => (node.type as unknown) === "Modal")).toHaveLength(0);
+  });
+
+  it.each([false, true])("keeps the Android detail actions available with footer support %s", async (supported) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = "android";
+    (Modal as typeof Modal & { supportsFooter?: boolean }).supportsFooter = supported;
+    await act(async () => { renderer = TestRenderer.create(screen(true)); });
+    await act(async () => pressable("Running 2").props.onPress());
+    const running = cards().find((card) => card.props.card.id === "sample-running")!;
+    await act(async () => running.props.onSelect(running.props.card));
+    const content = renderer!.root.findByType(Modal.Content);
+    expect(Boolean(content.props.footer)).toBe(supported);
+    const bar = hostsById("detail-action-bar");
+    expect(bar).toHaveLength(1);
+    expect(hostsById("detail-bar-open")).toHaveLength(1);
+    expect(hostsById("detail-tab-short-scroll")).toHaveLength(1);
+    await act(async () => hostsById("detail-tab-info")[0]!.props.onPress());
+    expect(hostsById("detail-action-bar")).toHaveLength(1);
+    expect(hostsById("detail-bar-open")).toHaveLength(1);
+  });
+
+  it.each(["ios", "android", "web"])("answers a tool permission in its section, with no bottom bar, in the %s phone sheet", async (os) => {
+    (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
+    await act(async () => { renderer = TestRenderer.create(screen(true)); });
+    const input = cards().find((card) => card.props.card.id === "sample-input")!;
+    await act(async () => input.props.onSelect(input.props.card));
+    expect(renderer!.root.findByType(TaskDetailCards).props).toMatchObject({ questionActionsInHeader: true, actions: false });
+    // As a question's: Open above the request's section, Allow and Deny inside it.
+    expect(hostsById("detail-action-bar")).toHaveLength(0);
+    const controls = hostsById("detail-question-controls")[0]!;
+    expect(controls.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button").map((node) => node.props.testID)).toEqual(["detail-bar-open"]);
+    const answers = hostsById("detail-permission-actions")[0]!.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button");
+    expect(answers.map((node) => node.props.accessibilityLabel)).toEqual(["Allow", "Deny"]);
+    expect(openAgent).not.toHaveBeenCalled();
+  });
+
   it.each(["ios", "android", "web"])("shows message and info tabs with a pinned action bar in the %s phone sheet", async (os) => {
     (globalThis as { __rnMockOS?: string }).__rnMockOS = os;
     await act(async () => { renderer = TestRenderer.create(screen(true)); });
-    await act(async () => cards()[0]!.props.onSelect(cards()[0]!.props.card));
+    // A running card: the waiting tool permission answers in its section instead of a bar.
+    await act(async () => pressable("Running 2").props.onPress());
+    const running = cards().find((card) => card.props.card.id === "sample-running")!;
+    await act(async () => running.props.onSelect(running.props.card));
     const detail = renderer!.root.findByType(TaskDetailCards);
     expect(detail.props).toMatchObject({ touch: true, tabs: true, scrollHeader: true, actions: false });
     const content = renderer!.root.find((node) => (node.type as unknown) === "ModalContent");
@@ -7298,8 +8150,13 @@ describe("Tasks board, phone", () => {
     const scroll = hostsById("detail-tab-short-scroll")[0]!;
     const bar = hostsById("detail-action-bar")[0]!;
     expect(StyleSheet.flatten(bar.props.style).paddingBottom).toBe(os === "android" ? 4 : 0);
-    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(os === "web" ? 0 : -12);
-    expect(scroll.props.contentContainerStyle).toEqual(os === "web" ? undefined : { paddingRight: 12 });
+    expect(StyleSheet.flatten(scroll.props.style).marginRight).toBe(os === "web" ? 0 : -8);
+    expect(scroll.props.contentContainerStyle).toEqual(os === "web" ? undefined : { paddingRight: 8 });
+    // The cards reach 8 from the sheet's sides; the bar's buttons stand on the 16 content line.
+    expect(StyleSheet.flatten(bar.props.style).paddingHorizontal).toBe(16);
+    // The card pads its text 8, onto the same line: the header, the section rows and the tabs.
+    expect(StyleSheet.flatten(hostsById("detail-header")[0]!.props.style)).toMatchObject({ paddingLeft: 8 });
+    expect(StyleSheet.flatten(hostsById("detail-tabs")[0]!.props.style).paddingHorizontal).toBe(8);
     expect(scroll.findAll((node) => node === bar)).toHaveLength(0);
     expect(hostsById("detail-tab-messages")[0]!.props.accessibilityState.selected).toBe(true);
     expect(hostsById("detail-prompt")).toHaveLength(1);
@@ -8100,6 +8957,34 @@ describe("Tasks board, new tasks", () => {
     onScreen("running", ["a"]);
     onScreen("running", ["a", "b", "fresh"]);
     expect(outlined("fresh")).toBe(false);
+  });
+
+  it("sees no new card on ios from what a restored lane reports before its restore scroll", async () => {
+    const { push, announce } = await mount(true, "ios");
+    act(() => hostsById("phone-stat-running")[0]!.props.onPress());
+    act(() => list("running").props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 420 }, contentSize: { height: 1800 }, layoutMeasurement: { height: 500 } } }));
+    act(() => renderer!.unmount());
+    const scrollToOffset = vi.fn();
+    await act(async () => { renderer = TestRenderer.create(screen(true), { createNodeMock: (element) => element.type === "FlatList" ? { scrollToIndex: vi.fn(), scrollToOffset } : null }); });
+    layOut(390);
+    expect(scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 420, animated: false });
+    // A task comes while the restore's scroll event has not reached the list yet.
+    await push(running("fresh", new Date().toISOString()));
+    await announce();
+    expect(newCardStore("host-1").pending("running")).toEqual(["fresh"]);
+    // Until that event, VirtualizedList reports the cards from offset 0, not the ones on screen.
+    onScreen("running", ["a", "b", "fresh"]);
+    expect(newCardStore("host-1").pending("running")).toEqual(["fresh"]);
+    // VirtualizedList calls onScroll, then reports the cards at the new offset, in one event.
+    const target = list("running");
+    const report = (target.props.viewabilityConfigCallbackPairs as { onViewableItemsChanged(info: unknown): void }[])[0]!;
+    act(() => {
+      target.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 420 }, contentSize: { height: 1800 }, layoutMeasurement: { height: 500 } } });
+      report.onViewableItemsChanged({ viewableItems: [{ key: "b", item: null, index: 1, isViewable: true }], changed: [] });
+    });
+    expect(newCardStore("host-1").pending("running")).toEqual(["fresh"]);
+    onScreen("running", ["b", "fresh"]);
+    expect(newCardStore("host-1").pending("running")).toEqual([]);
   });
 
   it.each(["ios", "web"])("%s offers a pill for a new card below the screen, and scrolls to it", async (os) => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Platform, type ViewProps } from "react-native";
 import type { PaseoApi } from "@getpaseo/client";
-import { hasTasksHold, holdTasks, releaseTasksHolds } from "../data";
+import { hasTasksHold, holdRemoteTasks, holdTasks, releaseTasksHolds } from "../data";
 import { tasksEnabled } from "./enabled";
 
 /**
@@ -44,6 +44,12 @@ export function coolBoard(paseo: PaseoApi): void {
 export function lingerBoard(paseo: PaseoApi): void {
   if (tasksEnabled() !== true) return;
   holdTasks(paseo, "linger", BOARD_LINGER_MS);
+}
+
+/** `lingerBoard` for another host's store, so a reopened board finds its cards too. */
+export function lingerRemoteBoard(api: PaseoApi): void {
+  if (tasksEnabled() !== true) return;
+  holdRemoteTasks(api, "linger", BOARD_LINGER_MS);
 }
 
 /**

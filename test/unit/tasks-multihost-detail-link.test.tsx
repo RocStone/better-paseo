@@ -15,8 +15,9 @@ vi.mock("../../client/ui/use-input-capabilities", () => ({
 }));
 vi.mock("react-native", async () => ({ ...await import("./helpers/rn-mock"), UIManager: { hasViewManagerConfig: () => true } }));
 vi.mock("../../client/ui/use-copy", () => ({ useCopy: () => ({ copy }) }));
-vi.mock("@getpaseo/plugin/client", () => ({ useSettings: () => ({ data: undefined }), useRpc: () => reveal }));
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
+vi.mock("@getpaseo/plugin/client", () => ({ useSettings: () => ({ data: undefined }), useRpc: () => reveal, usePaseo: () => ({}) }));
+vi.mock("../../client/state/home-directory", () => ({ useHomeDirectory: () => undefined }));
+vi.mock("@getpaseo/plugin/client/ui", async () => {
   const rn = await import("./helpers/rn-mock");
   return {
     Icon: (props: object) => React.createElement("Icon", props),
@@ -31,6 +32,7 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
 await import("./helpers/quiet-renderer");
 const { default: TestRenderer, act } = await import("react-test-renderer");
 const { TaskDetailCards } = await import("../../client/tasks/cards/detail-cards");
+const { SidebarFilePanel } = await import("../../client/details/file-preview");
 const { BOARD_STRINGS } = await import("../../client/tasks/board/strings");
 const { sampleCards } = await import("../../client/tasks/sample-cards");
 import type { ReactTestRenderer } from "react-test-renderer";
@@ -67,10 +69,12 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-async function pressLink(host: TaskHost) {
+/** `panel`: inside the details sidebar's file panel, which previews a pressed text file there. */
+async function pressLink(host: TaskHost, panel = false) {
   const card: TaskCard = { ...base, host, location: { ...base.location, cwd: "/work/app" } };
+  const wrap = (node: React.ReactElement) => (panel ? <SidebarFilePanel taskId={card.id} off={host.remote}>{node}</SidebarFilePanel> : node);
   await act(async () => {
-    tree = TestRenderer.create(
+    tree = TestRenderer.create(wrap(
       <TaskDetailCards
         card={card}
         theme={theme}
@@ -80,7 +84,7 @@ async function pressLink(host: TaskHost) {
         tabs
         firstPrompt={{ prompt: { state: "ready", text: "See [the notes](/work/app/notes/plan.md) first." }, load() {} }}
       />,
-    );
+    ));
   });
   const links = tree!.root.findAll((node) => node.props.accessibilityRole === "link" && typeof node.props.onPress === "function");
   expect(links.length).toBeGreaterThan(0);
@@ -90,12 +94,19 @@ async function pressLink(host: TaskHost) {
 describe("a file link in a card's details", () => {
   it("reveals the file for this host's card", async () => {
     await pressLink(LOCAL);
-    expect(reveal).toHaveBeenCalledWith({ cwd: "/work/app", path: "/work/app/notes/plan.md" });
+    expect(reveal).toHaveBeenCalledWith({ cwd: "/work/app", path: "/work/app/notes/plan.md", expectedApp: "system" });
     expect(copy).not.toHaveBeenCalled();
   });
 
   it("copies the path for another host's card, without revealing anything here", async () => {
     await pressLink(REMOTE);
+    expect(reveal).not.toHaveBeenCalled();
+    expect(copy).toHaveBeenCalledWith("/work/app/notes/plan.md", expect.anything());
+  });
+
+  it("copies the path in the details sidebar's file panel too, without reading a file here", async () => {
+    await pressLink(REMOTE, true);
+    // The panel's preview would read the path through this plugin's server (the same mocked RPC).
     expect(reveal).not.toHaveBeenCalled();
     expect(copy).toHaveBeenCalledWith("/work/app/notes/plan.md", expect.anything());
   });

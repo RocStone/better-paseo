@@ -1,32 +1,51 @@
+import { useHomeDirectory } from "../../state/home-directory";
 import React, { useCallback, useMemo, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { createDetailChrome, useDetailChrome, type DetailChrome, type DetailChromeState } from "./detail-chrome";
-import { Animated, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type LayoutChangeEvent, type TextStyle, type ViewStyle } from "react-native";
+import { Animated, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type TextStyle, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, ScrollView as SheetScrollView, useToast } from "@getpaseo/plugin/client/react-native";
+import { useCodexProvider } from "../../state/provider-family";
+import { Icon, ScrollView as SheetScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { revealPathRpc } from "../../../shared/file-rpc";
+import { fileOpenError } from "../../i18n/file-open-error";
+import { PathContext } from "../../ui/path-text";
+import { pathRootsFor } from "../../paths/format-path";
 import { openLink } from "../../components/open-link";
 import { MarkdownView } from "../../components/markdown/markdown-view";
+import { ScrollStickyContext, useScrollSticky, type StickyScroll } from "../../ui/scroll-sticky";
+import { DETAILS_BREAKPOINTS } from "../../details/layout-model";
+import { useSelectionActions } from "../../components/selection-actions";
+import { NoComposerContext } from "../../ui/chat-composer";
+import { SyncedLoader } from "../../ui/synced-loader";
+import { scrollEdgeShadow } from "../../ui/tokens/float";
+import { SelectionTranslationScope } from "../../translation/ui";
+import { InlineTranslation, InlineTranslateButton, InlineTranslationNotice, type InlineTranslationState } from "../../translation/inline";
+import { TranslationGroup, translatedField, translationGroupState, type TranslationField, type TranslationFields } from "../../translation/group";
 import { variantMetrics } from "../../components/markdown/render/styles";
-import { mix, useThemeTokens, withAlpha } from "../../components/theme-tokens";
-import { useEnhancerPreferences } from "../../preferences";
+import { mix, useThemeTokens } from "../../components/theme-tokens";
+import { getEnhancerPreferences, useEnhancerPreferences } from "../../preferences";
 import { TaskText as Text, TASK_MONO as MONO, HOST_FONT as F, HOST_LINE, useTasksFontScale, useTasksFontAdjustment, taskControlHeight } from "../typography";
 import { HoverPreviewContext } from "../../ui/hover-preview";
 import { useHover } from "../../ui/use-hover";
+import { hoverFill } from "../hover-fill";
+import { HoverControl } from "../hover-control";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { useInputCapabilities } from "../../ui/use-input-capabilities";
 import { useCopy } from "../../ui/use-copy";
 import { formatFullStamp } from "../../ui/time";
 import type { TasksLanguage } from "../i18n";
 import type { SessionTokens } from "../../../shared/tasks-rpc";
-import { opensInPaseo, parentOpensInPaseo, remoteCard, turnRunning, type PermissionKind, type TaskCard, type TaskChild } from "../model";
+import { archivable, opensInPaseo, parentOpensInPaseo, remoteCard, turnRunning, type PermissionKind, type TaskCard, type TaskChild } from "../model";
 import type { PermissionButton, StopPhase } from "../actions";
 import { useTitleUpdateState, type TitleUpdateControl } from "../actions/title-update";
+import type { TodoSummary } from "../data/todo-summary";
+import { TodoRow } from "./todo-row";
 import type { FirstPrompt } from "../data/first-prompt";
 import type { LastHumanMessage } from "../data/last-human-message";
 import type { LastMessage } from "../data/last-message";
 import { formatClockTime, formatDuration, formatRelative, formatTokenTotal, since, tildePath } from "./format";
-import { cardStrings } from "./strings";
+import { cardStrings, requestTitle } from "./strings";
+import { PlanViewButton, TaskPlanDialog } from "./plan-dialog";
 import { taskTokens, type TaskTokens } from "./tokens";
 import { TagMark } from "./tag-mark";
 import { SheetFoot, SheetScrollRoom, useAfterSheetMotion } from "../sheet-motion";
@@ -59,7 +78,7 @@ import { ActionRow, layoutCeil, useActionFit } from "./action-row";
 import { CardButton } from "./action-buttons";
 import { ActionPressable } from "./action-pressable";
 import { liftedButtonOutline, liftStyle, scaleStyle, surfaceLift } from "./surface-lift";
-import { arrowInset, buttonHue, CONFIRM_STOP_ICON, requestLook, webTransition, type CardButtonLook } from "./action-style";
+import { arrowInset, buttonHue, CONFIRM_STOP_ICON, keepsAnswerLabel, requestLook, webTransition, type CardButtonLook } from "./action-style";
 import { buttonOutline, MOTION } from "../board/board-style";
 import { useBreathing, useFlash } from "../board/breathing";
 import {
@@ -67,6 +86,7 @@ import {
   detailHero,
   detailSections,
   replyBeforeHuman,
+  requestInSection,
   errorLines,
   formatSpan,
   formatTurnClock,
@@ -81,6 +101,8 @@ import { detailGutter, detailScrollProps, outsideIndicator } from "./detail-scro
 import { sectionClosed, useSectionChoices, useSearchSectionChoices } from "./detail-collapse";
 import { prepareSubtaskToggle, SubtaskPanel } from "./subtask-panel";
 import { tipProps } from "./card-hints";
+import { FoldedText } from "./folded-text";
+import type { QuestionContext } from "../data/question-context";
 import { AvailabilityTag } from "./availability-tag";
 import { highlightText } from "./search-highlight";
 import { detailSearchHits, searchRanges, taskSearchHits } from "../data/search-hits";
@@ -88,6 +110,7 @@ import { taskOperationIssue } from "../availability";
 import { TaskInlineQuestions } from "./question-dialog";
 import type { QuestionDialogState, QuestionDialogStore } from "../actions/question-dialog";
 import { TASK_TOOLBAR_METRICS } from "../toolbar-metrics";
+import { SHEET_SURFACE_PADDING } from "../../ui/tokens/sheet";
 
 /**
  * The details as one raised card, after Linear's issue panel
@@ -101,7 +124,7 @@ import { TASK_TOOLBAR_METRICS } from "../toolbar-metrics";
 export const DETAIL_CARD = {
   radius: 12,
   gap: 8,
-  padH: 12,
+  padH: 16,
   padV: 6,
   row: 32,
   listRow: 30,
@@ -114,11 +137,17 @@ export const DETAIL_CARD = {
   chip: 20,
   button: 34,
   round: 28,
+  touch: false,
 } as const;
 
-const TOUCH_CARD = { ...DETAIL_CARD, row: 44, listRow: 44, heading: 44, icon: 18, chip: 24, button: 36, round: 36 } as const;
+const TOUCH_CARD = { ...DETAIL_CARD, row: 44, listRow: 44, heading: 44, icon: 18, chip: 24, button: 36, round: 36, touch: true } as const;
+/**
+ * The phone sheet's card: touch sizes, padded so its text starts on the sheet's
+ * content line. The card itself reaches `SHEET_SURFACE_INSET` from the sheet's side.
+ */
+const SHEET_CARD = { ...TOUCH_CARD, padH: SHEET_SURFACE_PADDING } as const;
 
-type Metrics = typeof DETAIL_CARD | typeof TOUCH_CARD;
+type Metrics = typeof DETAIL_CARD | typeof TOUCH_CARD | typeof SHEET_CARD;
 
 /** Code lines (a permission's command, an error), 1.5 of their size as the host spaces its diff lines. */
 const CODE_LINE = Math.round(F.sm * 1.5);
@@ -170,6 +199,7 @@ export type DetailScrollOffsets = { info: number; messages: number };
 
 export interface TaskDetailCardsProps extends TimeSource {
   searchQuery?: string;
+  todo?: TodoSummary | null;
   card: TaskCard;
   theme: PluginTheme;
   language: TasksLanguage;
@@ -180,12 +210,17 @@ export interface TaskDetailCardsProps extends TimeSource {
   compact?: boolean;
   onClose?(): void;
   onSheetClose?(): void;
-  /** Put question controls beside the question instead of in the sheet footer. */
+  /**
+   * Answer a waiting request, of any kind, under it, with the task's controls
+   * on a row of their own above its section, instead of in the sheet footer.
+   */
   questionActionsInHeader?: boolean;
   onMenu?(point: { x: number; y: number }): void;
   sheetToggle?: { full: boolean; label: string; onPress(): void };
   /** Park the native indicator in the sheet's existing horizontal padding. The phone sheet has that padding and no `sheetToggle`. */
   indicatorOutside?: boolean;
+  /** In the phone's bottom sheet: the card's text starts on the sheet's content line (`SHEET_EDGE`). */
+  sheetEdge?: boolean;
   /** The card to go back to after a parent or subtask jump. */
   back?: { title: string; onPress(): void } | null;
   notice?: DetailNotice | null;
@@ -202,12 +237,16 @@ export interface TaskDetailCardsProps extends TimeSource {
   onJumpWithScroll?(agentId: string, offsets: DetailScrollOffsets): void;
   onSubtaskMenu?(agentId: string, point: { x: number; y: number }): void;
   titleUpdates?: TitleUpdateControl;
+  /** The real session whose settings and model translate this card's messages. */
+  translationAgentId?: string;
   /** The task's first prompt, read from its timeline; absent leaves the section out (the settings preview). */
   firstPrompt?: { prompt: FirstPrompt; load(): void } | null;
   /** The last message a person sent, read back from the timeline's tail; absent (or the first prompt again) leaves the section out. */
   humanMessage?: { prompt: LastHumanMessage; load(): void } | null;
   /** The agent's latest reply, read from its timeline's tail; absent leaves the section out. */
   lastMessage?: { prompt: LastMessage; load(): void } | null;
+  /** What the agent wrote before its pending question, above the inline answer; absent when the latest reply already shows it. */
+  questionContext?: { context: QuestionContext; retry(): void } | null;
   /** A running task's whole session's tokens, from the provider's session files; absent leaves them out of the running turn. */
   sessionTokens?: SessionTokens | null;
   /** Unarchive for an archived parent, and for an archived card itself; absent where this host cannot. */
@@ -260,7 +299,35 @@ function createMessageOrder() {
 }
 
 /** The details card: the header and the lead block, then the sections. */
-export function TaskDetailCards(given: TaskDetailCardsProps) {
+export function TaskDetailCards(props: TaskDetailCardsProps) {
+  const cwd = props.card.location.cwd;
+  const home = useHomeDirectory();
+  const mode = useEnhancerPreferences().pathDisplay;
+  const words = cardStrings(props.language).details;
+  // A file link opens in its default app (a folder in Finder) on the daemon's
+  // machine, as the chat's do, instead of copying its path.
+  const revealPath = useRpc(revealPathRpc);
+  const toast = useToast();
+  // Kept the same across renders: a new one would draw the prose again.
+  const reveal = useRef({ revealPath, toast, words, language: props.language, cwd });
+  reveal.current = { revealPath, toast, words, language: props.language, cwd };
+  const onRevealPath = useCallback((path: string, onMissing?: () => void) => {
+    const { revealPath: open, toast: notice, words: text, language, cwd } = reveal.current;
+    const fail = (error: string) => notice.error(text.openLinkError(error));
+    open({ cwd, path, expectedApp: getEnhancerPreferences().fileOpenApp })
+      .then((result) => {
+        if (result.errorKind === "missing" && onMissing) return onMissing();
+        if (result.error) fail(fileOpenError(result, language));
+      })
+      .catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  }, []);
+  // Revealing opens the path on this plugin's host: another host's file is not there, so its links copy the path.
+  const remote = remoteCard(props.card);
+  const paths = useMemo(() => ({ roots: pathRootsFor({ cwd }), cwd, home, mode, reveal: remote ? undefined : onRevealPath }), [cwd, home, mode, remote, onRevealPath]);
+  return <NoComposerContext.Provider value><PathContext.Provider value={paths}><TaskDetailContent {...props} /></PathContext.Provider></NoComposerContext.Provider>;
+}
+
+function TaskDetailContent(given: TaskDetailCardsProps) {
   // An archived task has no Open, here or on its subtasks: Paseo would show another tab.
   const opened = withoutServerActions(opensInPaseo(given.card) ? given : { ...given, onOpen: undefined });
   // A person's only message is the first prompt, which its own section shows.
@@ -268,7 +335,8 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
   const props = humanMessage === opened.humanMessage ? opened : { ...opened, humanMessage };
   const { card } = props;
   const tokens = taskTokens(props.theme);
-  const m: Metrics = props.touch ? TOUCH_CARD : DETAIL_CARD;
+  const tabletSheet = props.touch && props.sheetToggle != null;
+  const m: Metrics = props.touch ? props.sheetEdge || tabletSheet ? SHEET_CARD : TOUCH_CARD : DETAIL_CARD;
   // Minutes are enough for "8 分钟前"; the running timer reads the clock itself.
   const now = useTime(props, (time) => Math.floor(time / MINUTE) * MINUTE);
   // The caller's source, for what ticks each second: `now` below is whole minutes.
@@ -290,6 +358,18 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
     chrome.set({ tabsPinned: false, bodyScrolled: false, bodyUnderBar: false, headerUnderBar: false });
   }, [chrome, card.id, props.scrollHeader]);
   const tabScroll = useRef<ScrollView>(null);
+  // A table's corner control pins to the top of whichever scroller holds it (`ui/scroll-sticky.ts`).
+  const tabSticky = useScrollSticky();
+  const infoSticky = useScrollSticky();
+  const messagesSticky = useScrollSticky();
+  const headSticky = useScrollSticky();
+  const sectionsSticky = useScrollSticky();
+  const bodySticky = useScrollSticky();
+  const attachTabSticky = tabSticky.ref;
+  const tabScrollRef = useCallback((node: ScrollView | null) => {
+    tabScroll.current = node;
+    attachTabSticky(node);
+  }, [attachTabSticky]);
   // Native scroll bookkeeping does not need to redraw the card on every frame.
   const tabOffsets = useRef({ info: props.initialScrollOffsets?.info ?? 0, messages: props.initialScrollOffsets?.messages ?? 0, restoring: false });
   const initialRestore = useRef({ pending: !!props.initialScrollOffsets && props.initialScrollOffsets[tab] > 0, page: false, content: false });
@@ -301,9 +381,10 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
     chrome.set({ tabsPinned: offset > 0 && offset >= chrome.get().tabTop });
     restore.pending = false;
   };
+  const home = useHomeDirectory();
   const query = props.searchQuery?.trim().toLowerCase() ?? "";
   const prompt = props.firstPrompt?.prompt;
-  const metadataHits = taskSearchHits(card, query, { title: true, project: true, workspace: true, branch: true, folder: true, path: true, modelPill: true, model: true, pullRequest: true, labels: card.labels.length, labelLimit: Infinity });
+  const metadataHits = taskSearchHits(card, query, { title: true, project: true, workspace: true, branch: true, folder: true, path: true, modelPill: true, model: true, pullRequest: true, labels: card.labels.length, labelLimit: Infinity }, undefined, "prompt", home);
   const matching: DetailSection[] = [];
   if (metadataHits.some((hit) => hit.field !== "title" && hit.field !== "label")) matching.push("properties");
   if (prompt?.state === "ready" && searchRanges(prompt.text, query).length) matching.push("prompt");
@@ -318,8 +399,9 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
   const replyStreaming = turnRunning(card) && (props.lastMessage?.prompt.state !== "ready" || !props.humanMessage || comparison === false);
   const waitingAfterHuman = turnRunning(card) && comparison === true;
   const { order, closed } = detailSections(card, !!props.firstPrompt, !!props.lastMessage, !!props.humanMessage, replyFirst);
+  if (props.todo?.items.length) order.splice(1, 0, "plan");
   // Two columns: properties precede subtasks under the header; the other sections sit on the right.
-  const leftSections: DetailSection[] = props.columns ? order.filter((section) => section === "properties" || section === "subtasks") : [];
+  const leftSections: DetailSection[] = props.columns ? order.filter((section) => section === "properties" || section === "plan" || section === "subtasks") : [];
   const rightOrder = order.filter((section) => !leftSections.includes(section));
   // A scroller's content gives its scrollbar the right edge of its padding (`detail-scrollbar.ts`).
   const gutter = props.columns || props.scrollBody || props.tabs ? detailGutter("inset") : 0;
@@ -360,7 +442,9 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
   });
   const edgeListener = useRef(props.onScrollEdge);
   edgeListener.current = props.onScrollEdge;
-  const questionInHeader = card.permission?.kind === "question" && !!props.onPermission && (props.permissionButtons?.length ?? 0) > 0 && (props.questionActionsInHeader === true || props.tabs === true && props.actions !== false);
+  const questionInHeader = !!props.onPermission && requestInSection(card, props.permissionButtons ?? []) && (props.questionActionsInHeader === true || props.tabs === true && props.actions !== false);
+  const touchQuestion = props.touch === true && questionInHeader && card.permission?.kind === "question" && props.permissionButtons?.some((button) => button.kind === "question") === true;
+  const pendingQuestions = touchQuestion ? null : <PendingQuestions padH={m.padH} card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} context={props.questionContext} />;
   const tabs = props.tabs === true;
   const scrollHeader = props.scrollHeader === true;
   useEffect(() => {
@@ -379,12 +463,12 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
     // hidden page took about a third of a touch card's render on an Android
     // foldable, at its opening and at every board update after it.
     const info: DetailSection[] = tabState.infoVisited
-      ? (["properties", "subtasks", "usage", "activity"] as const).filter((section) => order.includes(section))
+      ? (["properties", "plan", "subtasks", "usage", "activity"] as const).filter((section) => order.includes(section))
       : [];
     const TabPages = props.touch ? React.Fragment : View;
     const tabBar = (
       // Sticky headers replace their direct child's style and call its onLayout: both stay props of the anchor element.
-      <DetailTabBar chrome={chrome} scrollHeader={scrollHeader} tokens={tokens} onLayout={props.scrollHeader ? (event) => {
+      <DetailTabBar chrome={chrome} scrollHeader={scrollHeader} tokens={tokens} inset={m === SHEET_CARD ? m.padH : m.padH - 2} onLayout={props.scrollHeader ? (event) => {
         const { y, height } = event.nativeEvent.layout;
         chrome.set({ tabTop: y, tabHeight: height });
       } : undefined}>
@@ -404,20 +488,21 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
     );
     const parked = outsideIndicator(props.sheetToggle != null || props.indicatorOutside === true);
     return (
-      <View testID={props.testID ?? "detail-cards"} style={[detailCardFrame(tokens), { flex: 1, minHeight: 0 }]}>
+      <View testID={props.testID ?? "detail-cards"} style={[tabletSheet ? { backgroundColor: tokens.card.background } : detailCardFrame(tokens), { flex: 1, minHeight: 0 }]}>
         {props.scrollHeader ? (
           <>
           <DetailStatusRow {...props} m={m} tokens={tokens} now={now} time={time} fixed />
           <SheetScrollRoom>
           <SheetScrollView
             key={card.id}
-            ref={tabScroll}
+            ref={tabScrollRef}
             style={{ flex: 1, marginRight: parked?.marginRight ?? 0 }}
             contentContainerStyle={parked ? { paddingRight: parked.paddingRight } : undefined}
             stickyHeaderIndices={[1]}
             scrollEventThrottle={16}
             onLayout={(event) => noteViewport(event.nativeEvent.layout.height)}
             onContentSizeChange={(_width, height) => {
+              tabSticky.changed();
               noteHeaderEdge({ content: height });
               if (height > 0) initialRestore.current.content = true;
               restoreInitial();
@@ -444,6 +529,7 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
                 key={id}
                 id={id}
                 chrome={chrome}
+                sticky={tabSticky.value.source}
                 active={tab === id}
                 touch={props.touch === true}
                 onLayout={() => {
@@ -460,7 +546,7 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
                 }}
               >
                 {(id === "info" ? info : messages).map((section, index) => sectionView(section, index > 0))}
-                {id === "messages" ? <PendingQuestions card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} /> : null}
+                {id === "messages" ? pendingQuestions : null}
               </DetailTabPage>
             ))}
           </SheetScrollView>
@@ -472,22 +558,26 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
             {tabBar}
             <TabPages {...(!props.touch ? { style: { flex: 1, minHeight: 0 } } : {})}>
               <View style={props.touch ? { flex: 1, minHeight: 0, display: tab === "info" ? "flex" : "none" } : { position: "absolute", inset: 0, ...({ visibility: tab === "info" ? "visible" : "hidden" } as object) }}>
-                <ScrollView key={`${card.id}-info`} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("info", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("info", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => publishBody("info", { content: height })} testID="detail-tab-info-scroll">
-                  {info.map((section, index) => sectionView(section, index > 0))}
+                <ScrollView key={`${card.id}-info`} ref={infoSticky.ref} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("info", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("info", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { infoSticky.changed(); publishBody("info", { content: height }); }} testID="detail-tab-info-scroll">
+                  <ScrollStickyContext.Provider value={infoSticky.value}>
+                    {info.map((section, index) => sectionView(section, index > 0))}
+                  </ScrollStickyContext.Provider>
                 </ScrollView>
               </View>
               <View style={props.touch ? { flex: 1, minHeight: 0, display: tab === "messages" ? "flex" : "none" } : { position: "absolute", inset: 0, ...({ visibility: tab === "messages" ? "visible" : "hidden" } as object) }}>
-                <ScrollView key={`${card.id}-messages`} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("messages", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("messages", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => publishBody("messages", { content: height })} testID="detail-tab-messages-scroll">
-                  {messages.map((section, index) => sectionView(section, index > 0))}
-                  <PendingQuestions card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} />
+                <ScrollView key={`${card.id}-messages`} ref={messagesSticky.ref} style={{ flex: 1 }} {...detailScrollProps("inset")} scrollEventThrottle={16} onScroll={(event) => publishBody("messages", scrollEdgePatch(event.nativeEvent))} onLayout={(event) => publishBody("messages", { viewport: event.nativeEvent.layout.height })} onContentSizeChange={(_width, height) => { messagesSticky.changed(); publishBody("messages", { content: height }); }} testID="detail-tab-messages-scroll">
+                  <ScrollStickyContext.Provider value={messagesSticky.value}>
+                    {messages.map((section, index) => sectionView(section, index > 0))}
+                    {pendingQuestions}
+                  </ScrollStickyContext.Provider>
                 </ScrollView>
               </View>
             </TabPages>
           </>
         )}
         {props.actions !== false && !questionInHeader ? (
-          <SheetFoot card={{ background: tokens.card.background, border: tokens.card.border, radius: DETAIL_CARD.radius }}>
-            <View testID="detail-action-bar-frame" style={{ paddingBottom: props.touch && props.sheetToggle && Platform.OS === "android" ? 6 : 10 }}><EdgeActionBar {...props} chrome={chrome} scrollHeader={scrollHeader} onClose={props.onSheetClose} sidebar smallTablet={!!(props.touch && props.sheetToggle && Platform.OS === "android")} /></View>
+          <SheetFoot card={tabletSheet ? undefined : { background: tokens.card.background, border: tokens.card.border, radius: DETAIL_CARD.radius }}>
+            <View testID="detail-action-bar-frame" style={{ paddingBottom: tabletSheet && Platform.OS === "android" ? 6 : 10 }}><EdgeActionBar {...props} chrome={chrome} scrollHeader={scrollHeader} onClose={props.onSheetClose} sidebar horizontalInset={tabletSheet ? SHEET_SURFACE_PADDING : m === SHEET_CARD ? undefined : m.padH} smallTablet={tabletSheet && Platform.OS === "android"} /></View>
           </SheetFoot>
         ) : null}
       </View>
@@ -498,16 +588,20 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
       <View testID={props.testID ?? "detail-cards"} style={[detailCardFrame(tokens), { flex: 1, minHeight: 0, flexDirection: "row" }]}>
         {/* Plain views share the width (a ScrollView's own flex is not honoured on iOS); each scroll fills its half. */}
         <View style={{ flex: 1.2, minWidth: 0 }}>
-          <ScrollView key={`${card.id}-head`} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} testID="detail-column-head">
-            <DetailHeader {...props} m={m} tokens={tokens} now={now} time={time} gutter={gutter} />
-            {leftSections.map((section) => sectionView(section, true))}
+          <ScrollView key={`${card.id}-head`} ref={headSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={headSticky.changed} testID="detail-column-head">
+            <ScrollStickyContext.Provider value={headSticky.value}>
+              <DetailHeader {...props} m={m} tokens={tokens} now={now} time={time} gutter={gutter} />
+              {leftSections.map((section) => sectionView(section, true))}
+            </ScrollStickyContext.Provider>
           </ScrollView>
         </View>
         <View style={{ width: StyleSheet.hairlineWidth, marginVertical: 12, backgroundColor: tokens.card.border }} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <ScrollView key={`${card.id}-sections`} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 2, paddingBottom: 4 }} {...detailScrollProps("inset")} testID="detail-column-sections">
-            {rightOrder.map((section, index) => sectionView(section, index > 0))}
-            <PendingQuestions card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} />
+          <ScrollView key={`${card.id}-sections`} ref={sectionsSticky.ref} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 2, paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={sectionsSticky.changed} testID="detail-column-sections">
+            <ScrollStickyContext.Provider value={sectionsSticky.value}>
+              {rightOrder.map((section, index) => sectionView(section, index > 0))}
+              {pendingQuestions}
+            </ScrollStickyContext.Provider>
           </ScrollView>
         </View>
       </View>
@@ -517,12 +611,14 @@ export function TaskDetailCards(given: TaskDetailCardsProps) {
     <View testID={props.testID ?? "detail-cards"} style={[detailCardFrame(tokens), props.scrollBody ? { flexShrink: 1, minHeight: 0 } : null]}>
       <DetailHeader {...props} m={m} tokens={tokens} now={now} time={time} />
       {props.scrollBody ? (
-        <ScrollView key={card.id} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} testID="detail-body-scroll">
-          {sections}
-          <PendingQuestions card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} />
+        <ScrollView key={card.id} ref={bodySticky.ref} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 4 }} {...detailScrollProps("inset")} onContentSizeChange={bodySticky.changed} testID="detail-body-scroll">
+          <ScrollStickyContext.Provider value={bodySticky.value}>
+            {sections}
+            {pendingQuestions}
+          </ScrollStickyContext.Provider>
         </ScrollView>
       ) : (
-        <View style={{ paddingBottom: 4 }}>{sections}<PendingQuestions card={card} tokens={tokens} language={props.language} theme={props.theme} compact={props.compact} submit={props.submitQuestions} source={props.questionDialog} /></View>
+        <View style={{ paddingBottom: 4 }}>{sections}{pendingQuestions}</View>
       )}
     </View>
   );
@@ -535,15 +631,16 @@ const bodyScrolledOf = (state: DetailChromeState) => state.bodyScrolled;
 const headerUnderBarOf = (state: DetailChromeState) => state.headerUnderBar;
 const bodyUnderBarOf = (state: DetailChromeState) => state.bodyUnderBar;
 const leastPageOf = (state: DetailChromeState) => Math.max(0, state.viewport - state.tabHeight);
+const tabHeightOf = (state: DetailChromeState) => state.tabHeight;
 
 /** The tab row: sticky tabs cast their shadow once they pin, fixed tabs once their page has scrolled under them. */
-function DetailTabBar(props: { chrome: DetailChrome; scrollHeader: boolean; tokens: TaskTokens; style?: ViewStyle; onLayout?(event: LayoutChangeEvent): void; children: React.ReactNode }) {
+function DetailTabBar(props: { chrome: DetailChrome; scrollHeader: boolean; tokens: TaskTokens; inset: number; style?: ViewStyle; onLayout?(event: LayoutChangeEvent): void; children: React.ReactNode }) {
   const shadowed = useDetailChrome(props.chrome, props.scrollHeader ? tabsPinnedOf : bodyScrolledOf);
   const tabShadow = shadowed ? scrollEdgeShadow(props.tokens.isDark, "down") : undefined;
   return (
     // Sticky headers replace their direct child's style; keep the row one level inside.
     <View testID="detail-tab-anchor" style={props.style ?? (tabShadow && !props.scrollHeader ? { position: "relative", zIndex: 1 } : undefined)} onLayout={props.onLayout}>
-      <View accessibilityRole="tablist" testID="detail-tabs" style={{ flexDirection: "row", paddingHorizontal: 10, paddingTop: props.scrollHeader ? 8 : 0, paddingBottom: 8, gap: 6, backgroundColor: props.tokens.card.background, boxShadow: tabShadow }}>
+      <View accessibilityRole="tablist" testID="detail-tabs" style={{ flexDirection: "row", paddingHorizontal: props.inset, paddingTop: props.scrollHeader ? 8 : 0, paddingBottom: 8, gap: 6, backgroundColor: props.tokens.card.background, boxShadow: tabShadow }}>
         {props.children}
       </View>
     </View>
@@ -551,8 +648,11 @@ function DetailTabBar(props: { chrome: DetailChrome; scrollHeader: boolean; toke
 }
 
 /** A sticky-tab page: at least the scroller's height under the tabs, so switching pages does not jump. */
-function DetailTabPage(props: { id: "info" | "messages"; chrome: DetailChrome; active: boolean; touch: boolean; onLayout(): void; children: React.ReactNode }) {
+function DetailTabPage(props: { id: "info" | "messages"; chrome: DetailChrome; sticky: StickyScroll | null; active: boolean; touch: boolean; onLayout(): void; children: React.ReactNode }) {
   const least = useDetailChrome(props.chrome, leastPageOf);
+  // Pinned tabs cover the scroller's top: a pinned table control sits under them.
+  const tabHeight = useDetailChrome(props.chrome, tabHeightOf);
+  const sticky = useMemo(() => ({ source: props.sticky, inset: tabHeight }), [props.sticky, tabHeight]);
   return (
     <View
       testID={`detail-tab-${props.id}-content`}
@@ -560,7 +660,7 @@ function DetailTabPage(props: { id: "info" | "messages"; chrome: DetailChrome; a
       style={!props.touch && !props.active ? { height: 0, minHeight: 0, overflow: "hidden", ...({ visibility: "hidden" } as object) } : { display: props.active ? "flex" : "none", minHeight: least }}
       onLayout={props.onLayout}
     >
-      {props.children}
+      <ScrollStickyContext.Provider value={sticky}>{props.children}</ScrollStickyContext.Provider>
     </View>
   );
 }
@@ -572,14 +672,14 @@ export function EdgeActionBar(props: React.ComponentProps<typeof DetailActionBar
   return <DetailActionBar {...bar} contentUnder={under} />;
 }
 
-function PendingQuestions({ card, tokens, language, theme, compact, submit, source }: { card: TaskCard; tokens: TaskTokens; language: TasksLanguage; theme: PluginTheme; compact?: boolean; submit?: (state: QuestionDialogState) => Promise<void>; source?: QuestionDialogStore }) {
+function PendingQuestions({ padH, card, tokens, language, theme, compact, submit, source, context }: { padH: number; card: TaskCard; tokens: TaskTokens; language: TasksLanguage; theme: PluginTheme; compact?: boolean; submit?: (state: QuestionDialogState) => Promise<void>; source?: QuestionDialogStore; context?: { context: QuestionContext; retry(): void } | null }) {
   const questions = card.lane === "needs_input" ? card.permission?.questions : undefined;
   if (!questions?.length) return null;
   if (submit && source) return <View testID="detail-pending-questions" style={{ paddingTop: 12 }}>
-    <Text style={{ paddingHorizontal: 12, fontSize: F.sm, fontWeight: "600", color: tokens.foreground }}>{language === "zh" ? "待回答问题" : "Questions awaiting an answer"}</Text>
-    <TaskInlineQuestions card={card} source={source} submit={submit} theme={theme} language={language} compact={compact} />
+    <Text style={{ paddingHorizontal: padH, fontSize: F.sm, fontWeight: "600", color: tokens.foreground }}>{language === "zh" ? "待回答问题" : "Questions awaiting an answer"}</Text>
+    <TaskInlineQuestions card={card} source={source} submit={submit} theme={theme} language={language} compact={compact} context={context} />
   </View>;
-  return <View testID="detail-pending-questions" style={{ paddingHorizontal: 12, paddingVertical: 12, gap: 12 }}>
+  return <View testID="detail-pending-questions" style={{ paddingHorizontal: padH, paddingVertical: 12, gap: 12 }}>
     <Text style={{ fontSize: F.sm, fontWeight: "600", color: tokens.foreground }}>{language === "zh" ? "待回答问题" : "Questions awaiting an answer"}</Text>
     {questions.map((question, index) => <View key={index} testID="detail-pending-question" style={{ gap: 16, padding: 12, borderWidth: 1, borderColor: tokens.border, borderRadius: 8, backgroundColor: tokens.surface1 }}>
       <Text style={{ fontSize: F.base, color: tokens.foreground }}>{question.question}</Text>
@@ -611,10 +711,6 @@ function scrollEdgePatch(native: { contentOffset: { y: number }; layoutMeasureme
   };
 }
 
-/** The same soft edge on every detail scroller: down from the tabs, up from the action bar. */
-function scrollEdgeShadow(isDark: boolean, direction: "down" | "up"): string {
-  return `0px ${direction === "down" ? 5 : -5}px 8px -4px rgba(0, 0, 0, ${isDark ? 0.36 : 0.14})`;
-}
 
 /** `gutter`: the room a scroller's scrollbar takes from the right padding (0 outside one). */
 type Inner = TaskDetailCardsProps & { m: Metrics; tokens: TaskTokens; now: number; time: TimeSource; gutter?: number };
@@ -631,8 +727,8 @@ function DetailTab(props: { id: "info" | "messages"; selected: boolean; tokens: 
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
       style={({ pressed }) => {
-        const lift = surfaceLift(hovered, pressed);
-        return { flex: 1, minWidth: 0, height: taskControlHeight(props.touch ? 30 : 32, scale), borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, backgroundColor: props.selected ? props.tokens.surface2 : "transparent", flexDirection: "row" as const, alignItems: "center" as const, justifyContent: "center" as const, gap: 4, paddingHorizontal: 6, ...liftStyle(props.tokens, lift, { border: props.selected ? props.tokens.surface2 : props.tokens.card.pillBorder }), ...scaleStyle(lift.scale) };
+        const base = props.selected ? props.tokens.surface2 : props.tokens.card.background;
+        return { flex: 1, minWidth: 0, height: taskControlHeight(props.touch ? 30 : 32, scale), borderRadius: 999, borderWidth: StyleSheet.hairlineWidth, borderColor: props.selected ? props.tokens.surface2 : props.tokens.card.pillBorder, backgroundColor: hoverFill(base, props.tokens.foreground, hovered, pressed, props.selected ? base : "transparent"), flexDirection: "row" as const, alignItems: "center" as const, justifyContent: "center" as const, gap: 4, paddingHorizontal: 6 };
       }}
     >
       <Icon name={props.id === "info" ? "Info" : "MessageSquare"} size={props.touch ? 12 : 14} color={color} />
@@ -683,6 +779,7 @@ function DetailStatusRow(props: Inner & { fixed?: boolean }) {
 
 function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const { card, m, tokens, touch = false } = props;
+  const { hovered: backHovered, hoverProps: backHoverProps } = useHover();
   const titleUpdate = useTitleUpdateState(props.titleUpdates, card.id);
   const streamedTitle = titleUpdate.state === "running" ? titleUpdate.text?.replace(/\s+/g, " ").trim() : undefined;
   const shownTitle = useRevealedTitle(streamedTitle || (titleUpdate.state === "done" ? titleUpdate.title : card.title), Boolean(streamedTitle) || titleUpdate.state === "done");
@@ -701,7 +798,7 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const iconSize = props.compact ? 12 : 11;
   const chipHeight = props.compact ? TOUCH_CARD.chip : DETAIL_CARD.chip;
   const hero = detailHero(card);
-  const questionInHeader = props.questionActionsInHeader === true && card.permission?.kind === "question" && !!props.onPermission && (props.permissionButtons?.length ?? 0) > 0;
+  const questionInHeader = props.questionActionsInHeader === true && !!props.onPermission && requestInSection(card, props.permissionButtons ?? []);
   const mode = card.modeLabel ? modeIcon(card.provider, card.modeLabel) : null;
   const stop = stopLabel(props);
   // An archived task can be brought back; one of an archived workspace has nothing of its own to unarchive.
@@ -806,12 +903,13 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
           accessibilityLabel={props.strings.back(props.back.title)}
           {...tipProps(props.strings.back(props.back.title))}
           onPress={props.back.onPress}
+          {...backHoverProps}
           testID="detail-back"
-          style={{ minHeight: touch ? 36 : 24, flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2 }}
+          style={({ pressed }) => ({ minHeight: touch ? 36 : 24, flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2, borderRadius: 6, backgroundColor: hoverFill(tokens.card.background, tokens.foreground, backHovered, pressed, "transparent") })}
         >
-          <Icon name="ArrowLeft" size={14} color={tokens.foregroundMuted} />
+          <Icon name="CornerLeftUp" size={14} color={tokens.foregroundMuted} />
           <Text numberOfLines={1} style={{ flex: 1, fontSize: small, color: tokens.foregroundMuted }}>
-            {props.strings.back(props.back.title)}
+            {props.back.title}
           </Text>
           {Platform.OS === "web" && !touch ? <KeyCap label="Esc" tokens={tokens} /> : null}
         </Pressable>
@@ -823,9 +921,9 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
             {props.notice.text}
           </Text>
           {props.notice.action ? (
-            <Pressable accessibilityRole="button" {...tipProps(props.notice.action.label)} onPress={props.notice.action.onPress} hitSlop={6}>
+            <HoverControl base={tokens.surface1} foreground={tokens.foreground} accessibilityRole="button" {...tipProps(props.notice.action.label)} onPress={props.notice.action.onPress} hitSlop={6}>
               <Text style={{ fontSize: small, fontWeight: "500", color: tokens.accentText }}>{props.notice.action.label}</Text>
-            </Pressable>
+            </HoverControl>
           ) : null}
         </View>
       ) : null}
@@ -852,7 +950,7 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
               </FoldedText>}
         </View>
         <View pointerEvents="box-none" style={{ position: "absolute", right: 0, top: 0 }}>
-          <TitleUndo agentId={card.id} control={props.titleUpdates} tokens={tokens} language={props.language} touch={touch} fadeColor={tokens.card.background} />
+          <TitleUndo agentId={card.id} control={props.titleUpdates} tokens={tokens} language={props.language} touch={touch} fadeColor={tokens.card.background} unifiedHover />
         </View>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }} testID="detail-agent">
@@ -939,7 +1037,8 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
         </ActionRow>
       ) : null}
       {questionInHeader ? <DetailActionBar {...props} controlsOnly onClose={props.onSheetClose} /> : null}
-      <View testID={card.permission?.kind === "question" ? "detail-question-section" : undefined} style={{ marginTop: 12, ...(card.permission?.kind === "question" ? { paddingTop: 12, borderTopWidth: 0.5, borderTopColor: tokens.border } : null) }}>
+      {/* A waiting request, of any kind, starts a section under a rule, as on its card. */}
+      <View testID={hero === "permission" ? "detail-question-section" : undefined} style={{ marginTop: 12, ...(hero === "permission" ? { paddingTop: 12, borderTopWidth: 0.5, borderTopColor: tokens.border } : null) }}>
         {hero === "turn" ? <RunningTurn {...props} /> : null}
         {hero === "permission" ? <PermissionBlock {...props} actions={questionInHeader ? true : props.actions} /> : null}
         {hero === "error" ? <ErrorBlock {...props} /> : null}
@@ -1015,25 +1114,51 @@ function PermissionBlock(props: Inner) {
   const small = F.sm;
   const waited = since(card.timing.attentionAt, props.now) ?? since(card.timing.turnStartedAt, props.now);
   const buttons = props.actions !== false && props.onPermission ? (props.permissionButtons ?? []) : [];
+  const questionButton = props.touch && permission.kind === "question" ? buttons.find((button) => button.kind === "question") : undefined;
+  // A plan's summary is its title, set as text; any other is the command, file or question as written.
+  const plan = permission.kind === "plan";
+  const prose = permission.kind === "question" || plan;
+  // "View plan": the plan request it was opened on, so a newer plan closes it.
+  const [planOpen, setPlanOpen] = useState<string | null>(null);
   return (
     <View testID="detail-permission" style={{ borderWidth: 1, borderColor: tokens.border, borderRadius: 10, backgroundColor: colors.sunk }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 10 }}>
         <Icon name={PERMISSION_ICONS[permission.kind]} size={m.icon} color={tokens.status.warning} />
         <Text numberOfLines={2} style={{ flex: 1, fontSize: m.font, fontWeight: "500", color: tokens.foreground }}>
-          {permission.title}
+          {requestTitle(permission, cardStrings(props.language))}
         </Text>
         {permission.remaining > 0 ? <Text style={{ fontSize: small, color: tokens.foregroundMuted }}>{words.moreRequests(permission.remaining)}</Text> : null}
+        {permission.body ? (
+          <PlanViewButton unifiedHover tokens={tokens} language={props.language} lineHeight={HOST_LINE.base} onPress={() => setPlanOpen(permission.requestId)} testID="detail-view-plan" />
+        ) : null}
       </View>
-      {permission.summary ? (
+      {permission.summary && permission.kind === "question" && (!props.touch || questionButton) ? (
+        <Text style={{ marginHorizontal: 12, marginTop: 8, fontSize: F.base, lineHeight: HOST_LINE.base, color: tokens.foreground }}>{permission.summary}</Text>
+      ) : permission.summary ? (
         <View style={{ marginHorizontal: 12, marginTop: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.card.background }}>
-          <Text style={{ fontSize: permission.kind === "question" ? F.base : F.sm, lineHeight: permission.kind === "question" ? HOST_LINE.base : CODE_LINE, fontFamily: MONO, color: tokens.foreground }}>{permission.summary}</Text>
+          <Text style={{ fontSize: prose ? F.base : F.sm, lineHeight: prose ? HOST_LINE.base : CODE_LINE, fontFamily: plan || (props.compact && permission.kind === "question") ? undefined : MONO, fontWeight: plan ? "500" : undefined, color: tokens.foreground }}>{permission.summary}</Text>
         </View>
       ) : null}
-      {buttons.length > 0 ? (
+      {planOpen !== null && planOpen === permission.requestId && permission.body ? (
+        <TaskPlanDialog text={permission.body} theme={props.theme} language={props.language} touch={props.touch === true} onClose={() => setPlanOpen(null)} />
+      ) : null}
+      {questionButton ? (
+        <View testID="detail-permission-buttons" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 }}>
+          {waited !== null ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <Icon name="Hourglass" size={12} color={tokens.foregroundMuted} />
+              <Text style={{ fontSize: F.sm, color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{formatSpan(waited)}</Text>
+            </View>
+          ) : null}
+          <View testID="detail-permission-actions" style={{ marginLeft: "auto", maxWidth: "100%", flexShrink: 1 }}>
+            <RequestButton button={questionButton} tokens={tokens} height={props.touch ? 36 : 34} keepLabel onPress={() => props.onPermission?.(questionButton)} />
+          </View>
+        </View>
+      ) : buttons.length > 0 ? (
         <View testID="detail-permission-buttons" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 }}>
-          <ActionRow style={{ width: "auto", flexGrow: 1, flexShrink: 1, flexBasis: 0, ...(props.touch && Platform.OS !== "web" ? { paddingVertical: 4, alignItems: "center" } : null) }} testID="detail-permission-actions">
+          <ActionRow stack={buttons.some((button) => (props.compact || !button.answers) && keepsAnswerLabel(button, buttons))} style={{ width: "auto", flexGrow: 1, flexShrink: 1, flexBasis: 0, ...(props.touch && Platform.OS !== "web" ? { paddingVertical: 4, alignItems: "center" } : null) }} testID="detail-permission-actions">
             {buttons.map((button) => (
-              <RequestButton key={button.key} button={button} tokens={tokens} disabled={button.kind === "respond" && !!taskOperationIssue(card, "permission")} height={props.touch ? 36 : 34} onPress={() => props.onPermission?.(button)} />
+              <RequestButton key={button.key} button={button} tokens={tokens} keepLabel={keepsAnswerLabel(button, buttons)} wrapOption={props.compact} disabled={button.kind === "respond" && !!taskOperationIssue(card, "permission")} height={props.touch ? 36 : 34} onPress={() => props.onPermission?.(button)} />
             ))}
           </ActionRow>
           {waited !== null ? (
@@ -1051,7 +1176,7 @@ function PermissionBlock(props: Inner) {
 }
 
 /** The card's permission buttons, by `requestLook`: Allow's accent, Deny's danger, "Answer"'s amber, the rest plain. */
-function RequestButton(props: { button: PermissionButton; tokens: TaskTokens; height: number; disabled?: boolean; onPress(): void }) {
+function RequestButton(props: { button: PermissionButton; tokens: TaskTokens; height: number; disabled?: boolean; keepLabel?: boolean; wrapOption?: boolean; onPress(): void }) {
   const { button, tokens } = props;
   const { hovered, hoverProps } = useHover();
   const hue = buttonHue(tokens, requestLook(button));
@@ -1059,7 +1184,9 @@ function RequestButton(props: { button: PermissionButton; tokens: TaskTokens; he
   const height = taskControlHeight(props.height, scale);
   // A question's option is shown as written: no Check or X reads a meaning into it, and its label never folds.
   const option = !!button.answers;
-  const fit = useActionFit(button.label, `${scale}|${useWindowDimensions().fontScale}`, props.height, 28 + (option ? 0 : 13 + 4) + 1, false, requestLook(button) === "primary", option);
+  // One of several answers with the same icon keeps its words too (`keepsAnswerLabel`): its row stacks rather than cut them.
+  const keep = !option && props.keepLabel === true;
+  const fit = useActionFit(button.label, `${scale}|${useWindowDimensions().fontScale}`, props.height, 28 + (option ? 0 : 13 + 4) + 1, false, requestLook(button) === "primary", option, keep || (option && props.wrapOption === true));
   const icon = option ? null : button.kind === "question" ? "MessageCircleQuestion" : button.kind === "open" ? "ArrowUpRight" : button.action.behavior === "allow" ? "Check" : "X";
   return (
     <Pressable
@@ -1072,26 +1199,24 @@ function RequestButton(props: { button: PermissionButton; tokens: TaskTokens; he
       onPress={props.onPress}
       {...hoverProps}
       style={({ pressed }) => {
-        const lift = surfaceLift(hovered && !props.disabled, pressed && !props.disabled);
         return {
           // A written option may wrap, so it grows taller rather than wider.
-          ...(option ? { minHeight: height, paddingVertical: 4 } : { height }),
+          ...(option || keep ? { minHeight: height, paddingVertical: 4 } : { height }),
           flexDirection: "row" as const,
           gap: 4,
           paddingHorizontal: 14,
           borderRadius: 6,
-          ...liftedButtonOutline(tokens, hue.border, requestLook(button) === "plain", lift),
+          ...buttonOutline(hue.border),
           opacity: props.disabled ? 0.5 : 1,
-          backgroundColor: tokens.card.background,
+          backgroundColor: hoverFill(tokens.card.background, tokens.foreground, hovered && !props.disabled, pressed && !props.disabled),
           alignItems: "center" as const,
           justifyContent: "center" as const,
           ...fit.style,
-          ...scaleStyle(lift.scale),
         };
       }}
     >
       {icon ? <Icon name={icon} size={13} color={hue.color} /> : null}
-      {fit.iconOnly ? null : <Text onLayout={fit.labelLayout} numberOfLines={option ? undefined : 1} style={{ flexShrink: option ? 1 : 0, ...(option ? { textAlign: "center" as const } : null), fontSize: F.sm, fontWeight: "500", color: hue.color }}>
+      {fit.iconOnly ? null : <Text onLayout={fit.labelLayout} numberOfLines={option || keep ? undefined : 1} style={{ flexShrink: option || keep ? 1 : 0, ...fit.labelStyle, ...(option || keep ? { textAlign: "center" as const } : null), fontSize: F.sm, fontWeight: "500", color: hue.color }}>
         {button.label}
       </Text>}
     </Pressable>
@@ -1126,16 +1251,8 @@ function ErrorBlock(props: Inner) {
         <Icon name={stopped ? "OctagonX" : "CircleAlert"} size={m.icon} color={stopped ? tokens.foregroundMuted : tokens.danger} />
         <Text style={{ flex: 1, fontSize: m.font, fontWeight: "500", color: tokens.foreground }}>{stopped ? words.stoppedTitle : words.failedTitle}</Text>
         {body ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={words.copyError}
-            {...tipProps(words.copyError)}
-            onPress={() => void copy(text, { label: "Copy error" })}
-            hitSlop={6}
-            style={{ width: 24, height: 24, marginRight: -6, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
-          >
-            <Icon name={copied ? "Check" : "Copy"} size={14} color={copied ? tokens.success : tokens.foregroundMuted} />
-          </Pressable>
+          <DetailCopyButton label={words.copyError} tokens={tokens} copied={copied} base={stopped ? colors.sunk : colors.errorFill}
+            target={24} hitSlop={6} marginRight={-6} onPress={() => void copy(text, { label: "Copy error" })} />
         ) : null}
       </View>
       {body ? (
@@ -1149,12 +1266,49 @@ function ErrorBlock(props: Inner) {
 
 // ---- Sections --------------------------------------------------------------
 
-function Section(props: Inner & { section: DetailSection; replyStreaming: boolean; waitingAfterHuman: boolean; closed: boolean; divider: boolean; onToggleSection(closed: boolean): void }) {
+function DetailCopyButton(props: { label: string; tokens: TaskTokens; copied: boolean; testID?: string; base?: string; target?: number; hitSlop?: number; marginRight?: number; onPress(event: GestureResponderEvent): void }) {
+  const { hovered, hoverProps } = useHover();
+  const iconSize = 14;
+  const fillSize = 24;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={props.label} {...tipProps(props.label)} {...hoverProps}
+      onPress={props.onPress} hitSlop={props.hitSlop ?? 4} testID={props.testID}
+      style={{ width: props.target ?? 32, height: props.target ?? 32, marginRight: props.marginRight, alignItems: "center", justifyContent: "center" }}>
+      {({ pressed }) => <View pointerEvents="none" testID={props.testID ? `${props.testID}-fill` : undefined} style={{ width: fillSize, height: fillSize, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: hoverFill(props.base ?? props.tokens.card.background, props.tokens.foreground, hovered, pressed, "transparent") }}>
+        <Icon name={props.copied ? "Check" : "Copy"} size={iconSize} color={props.copied ? props.tokens.success : props.tokens.foregroundMuted} />
+      </View>}
+    </Pressable>
+  );
+}
+
+type SectionProps = Inner & { section: DetailSection; replyStreaming: boolean; waitingAfterHuman: boolean; closed: boolean; divider: boolean; onToggleSection(closed: boolean): void };
+
+function Section(props: SectionProps) {
+  const read = props.section === "prompt" ? props.firstPrompt : props.section === "human" ? props.humanMessage : props.section === "message" ? props.lastMessage : null;
+  if (props.section === "plan" && props.translationAgentId && props.todo?.items.length) {
+    const fields: TranslationField[] = [];
+    props.todo.items.forEach((item, index) => {
+      if (item.text.trim()) fields.push({ id: item.id ?? String(index), text: item.text, kind: "tool_output" });
+    });
+    if (fields.length) {
+      return <TranslationGroup agentId={props.translationAgentId} fields={fields}>
+        {(states) => <SectionContent {...props} translation={translationGroupState(states)} translationFields={states} />}
+      </TranslationGroup>;
+    }
+  }
+  if (!props.translationAgentId || read?.prompt.state !== "ready") return <SectionContent {...props} />;
+  return <InlineTranslation agentId={props.translationAgentId} kind={props.section === "message" ? "assistant_message" : "user_message"}
+    text={read.prompt.text} streaming={props.section === "message" && props.replyStreaming}>
+    {(translation) => <SectionContent {...props} translation={translation} />}
+  </InlineTranslation>;
+}
+
+function SectionContent(props: SectionProps & { translation?: InlineTranslationState; translationFields?: TranslationFields }) {
   const { card, m, tokens, section, gutter = 0 } = props;
   const words = cardStrings(props.language).details;
   const reducedMotion = useReducedMotion();
   const { copied, copy } = useCopy();
-  const title = { prompt: words.prompt, human: words.human, message: words.message, properties: words.properties, subtasks: words.subtasks, usage: words.usage, activity: words.activity }[section];
+  const title = { prompt: words.prompt, human: words.human, message: words.message, properties: words.properties, plan: props.language === "zh" ? "计划步骤" : "Plan steps", subtasks: words.subtasks, usage: words.usage, activity: words.activity }[section];
   // A narrow card abbreviates the subtasks heading; its rows keep their shared metadata.
   const [narrow, setNarrow] = useState(false);
   const onLayout =
@@ -1175,6 +1329,7 @@ function Section(props: Inner & { section: DetailSection; replyStreaming: boolea
     human: messageTime,
     message: messageTime,
     properties: "",
+    plan: props.todo ? (props.todo.source === "plan" ? (props.language === "zh" ? `${props.todo.total} 项计划` : `${props.todo.total} plan ${props.todo.total === 1 ? "step" : "steps"}`) : (props.language === "zh" ? `${props.todo.completed}/${props.todo.total} 项任务` : `${props.todo.completed}/${props.todo.total} tasks`)) : "",
     subtasks: heading && heading.parts.length > 0 ? <SubtaskSummaryText parts={heading.parts} tokens={tokens} /> : "",
     usage: usageSummary(card, props.language),
     activity: created !== null ? words.createdAgo(formatRelative(created, props.language)) : "",
@@ -1182,42 +1337,58 @@ function Section(props: Inner & { section: DetailSection; replyStreaming: boolea
   const messageSection = section === "prompt" || section === "human" || section === "message";
   const copyLabel = section === "prompt" ? words.copyPrompt : section === "human" ? words.copyHuman : words.copyMessage;
   const copyToast = section === "prompt" ? "Copy prompt" : section === "human" ? "Copy sent message" : "Copy message";
-  const testID = { prompt: "detail-prompt", human: "detail-human", message: "detail-message", properties: "detail-location", subtasks: "detail-subtasks", usage: "detail-usage", activity: "detail-activity" }[section];
+  const testID = { prompt: "detail-prompt", human: "detail-human", message: "detail-message", properties: "detail-location", plan: "detail-plan", subtasks: "detail-subtasks", usage: "detail-usage", activity: "detail-activity" }[section];
   // The last subtask row keeps 8 (touch 10) above the next hairline.
-  const bottom = section === "subtasks" && m === TOUCH_CARD ? 10 : 8;
+  const bottom = section === "subtasks" && m.touch ? 10 : 8;
   const toggle = () => { if (!reducedMotion) prepareSubtaskToggle(props.closed); props.onToggleSection(!props.closed); };
+  // The translation and its status show in the section's body: translating a closed one opens it.
+  const inline = props.translation;
+  const translateButton = inline ? <InlineTranslateButton state={props.closed && !inline.active
+    ? { ...inline, toggle: () => { toggle(); inline.toggle(); } } : inline} theme={props.theme} base={tokens.card.background} testID={`${testID}-translate`} /> : null;
   return (
     <View testID={testID} onLayout={onLayout}>
       {props.divider ? <View style={{ height: StyleSheet.hairlineWidth, marginLeft: m.padH, marginRight: m.padH - gutter, backgroundColor: tokens.card.border }} /> : null}
       <View style={{ paddingTop: 4, paddingBottom: bottom, paddingLeft: m.padH - 6, paddingRight: m.padH - 6 - gutter }}>
         {messageSection ? (
-          <Pressable {...ROW_ROLE} accessibilityLabel={props.closed ? words.expand(title) : words.collapse(title)} {...tipProps(props.closed ? words.expand(title) : words.collapse(title))} accessibilityState={{ expanded: !props.closed }} onPress={toggle} testID={`${testID}-heading`} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 6 }}>
-            <View style={{ width: 23, height: 24, paddingLeft: 5, alignItems: "flex-start", justifyContent: "center" }}>
+          <HoverControl base={tokens.card.background} foreground={tokens.foreground} {...ROW_ROLE} accessibilityLabel={props.closed ? words.expand(title) : words.collapse(title)} {...tipProps(props.closed ? words.expand(title) : words.collapse(title))} accessibilityState={{ expanded: !props.closed }} onPress={toggle} testID={`${testID}-heading`} style={{ flexDirection: "row", alignItems: "center", paddingLeft: 6, borderRadius: 6 }}>
+            {/* The icon starts where the section's text starts; 4 to the title. */}
+            <View testID={`${testID}-heading-icon`} style={{ width: 18, height: 24, alignItems: "flex-start", justifyContent: "center" }}>
               <Icon name={section === "message" ? "MessageSquareText" : section === "human" ? "Send" : "MessageCircle"} size={14} color={tokens.foregroundMuted} />
             </View>
-            <Text style={{ flex: 1, fontSize: F.sm, fontWeight: "600", color: tokens.foreground }} numberOfLines={1}>{title}</Text>
-            {messageTime ? <Text {...tipProps(formatFullStamp(new Date(at)))} numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{messageTime}</Text> : null}
+            <Text testID={`${testID}-heading-title`} style={{ flexShrink: 1, fontSize: F.sm, fontWeight: "600", color: tokens.foreground }} numberOfLines={1}>{title}</Text>
+            {messageTime ? <Text testID={`${testID}-heading-time`} {...tipProps(formatFullStamp(new Date(at)))} numberOfLines={1} style={{ flexShrink: 1, marginLeft: 6, fontSize: F.sm, color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{`· ${messageTime}`}</Text> : null}
+            <View style={{ flex: 1 }} />
+            {translateButton}
             {read?.prompt.state === "ready" ? (
-              <Pressable accessibilityRole="button" accessibilityLabel={copyLabel} {...tipProps(copyLabel)} onPress={(event) => { event.stopPropagation(); void copy(read.prompt.state === "ready" ? read.prompt.text : "", { label: copyToast }); }} hitSlop={4} testID={`${testID}-copy`} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
-                <Icon name={copied ? "Check" : "Copy"} size={14} color={copied ? tokens.success : tokens.foregroundMuted} />
-              </Pressable>
+              <DetailCopyButton label={copyLabel} tokens={tokens} copied={copied} testID={`${testID}-copy`} target={28} hitSlop={6} onPress={(event) => { event.stopPropagation(); void copy(read.prompt.state === "ready" ? read.prompt.text : "", { label: copyToast }); }} />
             ) : null}
-            <View style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}>
+            <View testID={`${testID}-chevron`} style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}>
               <SectionChevron closed={props.closed} color={tokens.foregroundMuted} />
             </View>
-          </Pressable>
+          </HoverControl>
         ) : (
-          <SectionHeading m={m} tokens={tokens} title={title} summary={summary} summaryTip={messageTime ? formatFullStamp(new Date(at)) : undefined} trailing={heading?.check ? <Icon name="CircleCheck" size={14} color={tokens.success} /> : undefined} closed={props.closed} language={props.language} onPress={toggle} />
+          <SectionHeading m={m} tokens={tokens} title={title} summary={summary} summaryTip={messageTime ? formatFullStamp(new Date(at)) : undefined}
+            trailing={section === "plan" && translateButton ? translateButton : heading?.check ? <Icon name="CircleCheck" size={14} color={tokens.success} /> : undefined}
+            hasAction={section === "plan" && Boolean(translateButton)}
+            closed={props.closed} language={props.language} onPress={toggle} />
         )}
         <SubtaskPanel expanded={!props.closed} testID={`${testID}-panel`}>
+          {props.translation ? <InlineTranslationNotice state={props.translation} theme={props.theme} /> : null}
           {section === "prompt" ? (
-          <TimelineTextBody {...props} read={props.firstPrompt} id="detail-prompt" none={words.promptNone} error={words.promptError} copyLabel={words.copyPrompt} copyToast="Copy prompt" />
+          <TimelineTextBody {...props} translation={props.translation} read={props.firstPrompt} id="detail-prompt" none={words.promptNone} error={words.promptError} copyLabel={words.copyPrompt} copyToast="Copy prompt" />
         ) : section === "human" ? (
-          <TimelineTextBody {...props} read={props.humanMessage} id="detail-human" none={words.humanNone} error={words.humanError} copyLabel={words.copyHuman} copyToast="Copy sent message" waitingAfter={props.waitingAfterHuman} />
+          <TimelineTextBody {...props} translation={props.translation} read={props.humanMessage} id="detail-human" none={words.humanNone} error={words.humanError} copyLabel={words.copyHuman} copyToast="Copy sent message" waitingAfter={props.waitingAfterHuman} />
         ) : section === "message" ? (
-          <TimelineTextBody {...props} read={props.lastMessage} id="detail-message" none={words.messageNone} error={words.messageError} copyLabel={words.copyMessage} copyToast="Copy message" streaming={props.replyStreaming} flash />
+          <TimelineTextBody {...props} translation={props.translation} read={props.lastMessage} id="detail-message" none={words.messageNone} error={words.messageError} copyLabel={words.copyMessage} copyToast="Copy message" streaming={props.replyStreaming} flash />
           ) : section === "properties" ? (
             <Properties {...props} />
+          ) : section === "plan" && props.todo ? (
+            <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
+              {props.todo.items.map((item, index) => {
+                const text = props.translationFields ? translatedField(props.translationFields, item.id ?? String(index), item.text) : item.text;
+                return <TodoRow key={item.id ?? index} item={text === item.text ? item : { ...item, text }} last={index === props.todo!.items.length - 1} compact={props.compact === true} theme={props.theme} tokens={tokens} background={tokens.card.background} fullText />;
+              })}
+            </View>
           ) : section === "subtasks" ? (
             <Subtasks {...props} />
           ) : section === "usage" ? (
@@ -1250,22 +1421,23 @@ function SubtaskSummaryText(props: { parts: SubtaskSummaryPart[]; tokens: TaskTo
   );
 }
 
-function SectionHeading(props: { m: Metrics; tokens: TaskTokens; title: string; summary: React.ReactNode; summaryTip?: string; trailing?: React.ReactNode; closed: boolean; language: TasksLanguage; onPress(): void }) {
+function SectionHeading(props: { m: Metrics; tokens: TaskTokens; title: string; summary: React.ReactNode; summaryTip?: string; trailing?: React.ReactNode; hasAction?: boolean; closed: boolean; language: TasksLanguage; onPress(): void }) {
   const { m, tokens } = props;
   const scale = useTasksFontScale();
   const { hovered, hoverProps } = useHover();
   const words = cardStrings(props.language).details;
   const color = hovered ? tokens.foreground : tokens.foregroundMuted;
   const font = F.sm;
+  const roleProps = props.hasAction ? ROW_ROLE : { accessibilityRole: "button" as const };
   return (
     <Pressable
-      accessibilityRole="button"
+      {...roleProps}
       accessibilityLabel={props.closed ? words.expand(props.title) : words.collapse(props.title)}
       {...tipProps(props.closed ? words.expand(props.title) : words.collapse(props.title))}
       accessibilityState={{ expanded: !props.closed }}
       onPress={props.onPress}
       {...hoverProps}
-      style={{ height: taskControlHeight(m.heading, scale), paddingHorizontal: 6, borderRadius: 6, flexDirection: "row", alignItems: "center", gap: 4 }}
+      style={({ pressed }) => ({ height: taskControlHeight(m.heading, scale), paddingHorizontal: 6, borderRadius: 6, flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: hoverFill(tokens.card.background, tokens.foreground, hovered, pressed, "transparent") })}
     >
       <Text style={{ fontSize: font, fontWeight: "500", color }}>{props.title}</Text>
       <SectionChevron closed={props.closed} color={color} />
@@ -1300,6 +1472,7 @@ function SectionChevron(props: { closed: boolean; color: string }) {
  * cutting off.
  */
 function Properties(props: Inner) {
+  const home = useHomeDirectory();
   const { card, m, tokens } = props;
   const words = props.strings.property;
   const cardText = cardStrings(props.language);
@@ -1313,7 +1486,7 @@ function Properties(props: Inner) {
   const openFolder = async () => {
     try {
       const result = await revealPath({ cwd: location.cwd, path: location.cwd });
-      if (result.error) toast.error(details.openFolderError(result.error));
+      if (result.error) toast.error(details.openFolderError(fileOpenError(result, props.language)));
     } catch (error) {
       toast.error(details.openFolderError(error instanceof Error ? error.message : String(error)));
     }
@@ -1373,7 +1546,7 @@ function Properties(props: Inner) {
       key="cwd"
       label={words.cwd}
       icon="Folder"
-      value={props.searchQuery ? location.cwd : tildePath(location.cwd)}
+      value={tildePath(location.cwd, home)}
       mono="path"
       lines={2}
       action={canOpenFolder ? { icon: "FolderOpen", label: details.openFolder, onPress: () => void openFolder() } : undefined}
@@ -1496,7 +1669,7 @@ function PropertyRow(props: {
   strong?: boolean;
   muted?: boolean;
   mono?: "branch" | "path";
-  /** A name ("ideashell-android") that may break after its hyphens, as a branch does. */
+  /** A name ("acmeshell-android") that may break after its hyphens, as a branch does. */
   hyphens?: boolean;
   lines: number;
   notes?: Note[];
@@ -1522,7 +1695,7 @@ function PropertyRow(props: {
   const { hovered, hoverProps } = useHover(rowRef);
   const { copy } = useCopy();
   const [columns, setColumns] = useState(36);
-  const touch = m === TOUCH_CARD;
+  const touch = m.touch;
   // The host's steps: base for the value (as the usage rows and subtasks), small for code and the note.
   const font = F.sm;
   const line = HOST_LINE.smRead;
@@ -1649,7 +1822,7 @@ function PropertyRow(props: {
       ref={rowRef}
       {...(Platform.OS === "web" ? null : hoverProps)}
       testID={props.testID}
-      style={({ pressed }) => ({ ...style, backgroundColor: hovered || pressed ? colors.rowHover : "transparent" })}
+      style={({ pressed }) => ({ ...style, backgroundColor: pressed ? colors.rowPress : hovered ? colors.rowHover : "transparent" })}
     >
       {content}
     </Pressable>
@@ -1658,6 +1831,8 @@ function PropertyRow(props: {
 
 function RowAction(props: { icon: string; label: string; tokens: TaskTokens; onPress(): void }) {
   const { hovered, hoverProps } = useHover();
+  const iconSize = 14;
+  const fillSize = 24;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1668,12 +1843,11 @@ function RowAction(props: { icon: string; label: string; tokens: TaskTokens; onP
         props.onPress();
       }}
       {...hoverProps}
-      style={({ pressed }) => {
-        const lift = surfaceLift(hovered, pressed);
-        return { width: 24, height: 24, borderRadius: 5, alignItems: "center" as const, justifyContent: "center" as const, backgroundColor: "transparent", ...liftStyle(props.tokens, lift), ...scaleStyle(lift.scale) };
-      }}
+      style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center" }}
     >
-      <Icon name={props.icon} size={14} color={hovered ? props.tokens.foreground : props.tokens.foregroundMuted} />
+      {({ pressed }) => <View pointerEvents="none" style={{ width: fillSize, height: fillSize, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: hoverFill(props.tokens.card.background, props.tokens.foreground, hovered, pressed, "transparent") }}>
+        <Icon name={props.icon} size={iconSize} color={hovered ? props.tokens.foreground : props.tokens.foregroundMuted} />
+      </View>}
     </Pressable>
   );
 }
@@ -1697,7 +1871,7 @@ function Subtasks(props: Inner) {
   // Finished rows step back while others still need a look; all finished, none does.
   const mixed = card.children.some((child) => !subtaskFinished(child));
   const time = props.time;
-  const touch = m === TOUCH_CARD;
+  const touch = m.touch;
   const row = (child: TaskChild) => (
         <SubtaskRow
           key={child.id}
@@ -1708,6 +1882,7 @@ function Subtasks(props: Inner) {
           titleUpdates={props.titleUpdates}
           touch={props.touch === true || Platform.OS !== "web"}
           backdrop={tokens.card.background}
+          unifiedUndo
           testIDPrefix="detail-subtask"
           muted={mixed && child.status === "done"}
           {...time}
@@ -1791,7 +1966,6 @@ function repeatsFirstPrompt(human: LastHumanMessage | undefined, first: FirstPro
 const PROMPT_LINES = 10;
 /** A card's title folds after five lines; anything shorter stays whole. */
 const TITLE_LINES = 5;
-const FADE_STEPS = 6;
 
 /**
  * Text read from the task's timeline: the first prompt in full (the title
@@ -1811,8 +1985,10 @@ function TimelineTextBody(props: Inner & {
   flash?: boolean;
   streaming?: boolean;
   waitingAfter?: boolean;
+  translation?: InlineTranslationState;
 }) {
   const { tokens, id } = props;
+  const codex = useCodexProvider(id === "detail-message" ? props.card.provider : undefined);
   const words = cardStrings(props.language).details;
   const [open, setOpen] = useState(props.tabs === true && props.id !== "detail-prompt");
   const query = props.id === "detail-prompt" ? props.searchQuery ?? "" : "";
@@ -1820,33 +1996,19 @@ function TimelineTextBody(props: Inner & {
   const expanded = query ? searchFold.query === query ? !searchFold.closed : true : open;
   const preferences = useEnhancerPreferences();
   const prose = useThemeTokens(props.theme, preferences);
+  useSelectionActions(prose, !!props.translationAgentId && preferences.selectionActions);
   const adjustment = useTasksFontAdjustment();
+  const window = useWindowDimensions();
   const first = props.read;
   const breathing = useBreathing(first?.prompt.state === "loading");
   const streaming = props.streaming === true;
   const changes = useTextChanges(props.card.id, props.flash === true && !streaming && first?.prompt.state === "ready" ? first.prompt.text : null);
   const flashOpacity = useFlash(changes, 0, 1);
-  // A file link opens in its default app (a folder in Finder) on the daemon's
-  // machine, as the chat's do, instead of copying its path.
-  const revealPath = useRpc(revealPathRpc);
-  const toast = useToast();
-  // Kept the same across renders: a new one would draw the prose again.
-  const reveal = useRef({ revealPath, toast, words, cwd: props.card.location.cwd });
-  reveal.current = { revealPath, toast, words, cwd: props.card.location.cwd };
-  const onRevealPath = useCallback((path: string) => {
-    const { revealPath: open, toast: notice, words: text, cwd } = reveal.current;
-    const fail = (error: string) => notice.error(text.openLinkError(error));
-    open({ cwd, path })
-      .then((result) => {
-        if (result.error) fail(result.error);
-      })
-      .catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
-  }, []);
+  const { reveal: onRevealPath } = React.useContext(PathContext);
   const renderText = useMemo(() => query ? (text: string) => highlightText(text, query, tokens.isDark) : undefined, [query, tokens.isDark]);
-  // Revealing opens the path on this plugin's host: another host's file is not there, so its links copy the path.
-  const remote = remoteCard(props.card);
   if (!first) return null;
-  const font = Math.round(prose.typography.content.size * 0.9 * adjustment);
+  const tabletSidebar = props.touch === true && props.tabs === true && Math.min(window.width, window.height) >= DETAILS_BREAKPOINTS.drawerEnter;
+  const font = Math.round(prose.typography.content.size * (tabletSidebar ? 1 : 0.9) * adjustment);
   const line = variantMetrics(preferences.markdownVariant, font, props.touch === true).bodyLineHeight;
   const small = F.sm;
   const prompt = first.prompt;
@@ -1861,19 +2023,20 @@ function TimelineTextBody(props: Inner & {
       <View style={{ minHeight: props.touch ? 36 : 28, paddingHorizontal: 6, flexDirection: "row", alignItems: "center", gap: 8 }} testID={`${id}-state`}>
         {note ? <Text style={{ flexShrink: 1, fontSize: small, color: tokens.foregroundMuted }}>{note}</Text> : null}
         {retry ? (
-          <Pressable accessibilityRole="button" {...tipProps(words.promptLoad)} onPress={first.load} hitSlop={6} testID={`${id}-load`}>
+          <HoverControl base={tokens.card.background} foreground={tokens.foreground} accessibilityRole="button" {...tipProps(words.promptLoad)} onPress={first.load} hitSlop={6} testID={`${id}-load`}>
             <Text style={{ fontSize: small, fontWeight: "500", color: tokens.accentText }}>{words.promptLoad}</Text>
-          </Pressable>
+          </HoverControl>
         ) : null}
       </View>
     );
   }
-  const text = prompt.text;
+  const text = props.translation?.active && props.translation.view?.status === "done" ? props.translation.view.result.translation : prompt.text;
   const lines = errorLines(text);
   const long = lines.length > PROMPT_LINES || text.length > 600;
+  const markdown = <MarkdownView text={text} codexDirectives={codex} streaming={streaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={onRevealPath} />;
   return (
     <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
-      <View>
+      <View style={props.translation?.active && props.translation.view && ["running", "settings-loading", "config-loading"].includes(props.translation.view.status) ? { opacity: 0.55 } : undefined}>
         {props.flash ? (
           <Animated.View pointerEvents="none" testID={`${id}-flash`} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 8, backgroundColor: props.theme.colors.accent, opacity: flashOpacity }} />
         ) : null}
@@ -1891,7 +2054,11 @@ function TimelineTextBody(props: Inner & {
           onToggle={() => query ? setSearchFold({ query, closed: expanded }) : setOpen((was) => !was)}
         >
           <HoverPreviewContext.Provider value>
-            <MarkdownView text={text} streaming={streaming} renderText={renderText} tokens={prose} variant={preferences.markdownVariant} compact={props.touch === true} size={font} onRevealPath={remote ? undefined : onRevealPath} />
+            {props.translationAgentId ? (
+              <SelectionTranslationScope agentId={props.translationAgentId} kind={id === "detail-message" ? "assistant_message" : "user_message"} streaming={streaming}>
+                {markdown}
+              </SelectionTranslationScope>
+            ) : markdown}
           </HoverPreviewContext.Provider>
         </FoldedText>
       </View>
@@ -1901,105 +2068,11 @@ function TimelineTextBody(props: Inner & {
   );
 }
 
-/**
- * Text that folds under a fade after `limit` lines, with the same
- * "Show all · N lines" row under it as every message body. A caller that knows
- * the text's line count passes `long` and `total`; the card's title leaves
- * both out, so the fold measures the laid-out text: a title that fits stays
- * whole, and a narrower sidebar folds sooner.
- */
-function FoldedText(props: {
-  id: string;
-  language: TasksLanguage;
-  tokens: TaskTokens;
-  /** One line's height, already scaled as the text is. */
-  line: number;
-  limit: number;
-  expanded: boolean;
-  /** Whether the text overflows the fold; measured when absent. */
-  long?: boolean;
-  /** The text's line count; measured when absent. */
-  total?: number;
-  fadeColor: string;
-  touch?: boolean;
-  onToggle(): void;
-  children: React.ReactNode;
-}) {
-  const reduced = useReducedMotion();
-  const words = cardStrings(props.language).details;
-  const [height, setHeight] = useState<number | null>(null);
-  const progress = useRef(new Animated.Value(props.expanded ? 1 : 0)).current;
-  const target = useRef(props.expanded);
-  const limit = props.limit * props.line;
-  // Android's text box keeps a few font-padding pixels past its lines; count
-  // whole lines so a title that just fits five stays whole.
-  const overflows = height !== null && Math.round(height / props.line) > props.limit;
-  // Unmeasured text stays clamped: a long title must not paint open for a frame.
-  const long = props.long ?? (height === null || overflows);
-  useEffect(() => {
-    if (reduced || !long || height === null) {
-      target.current = props.expanded;
-      progress.setValue(props.expanded ? 1 : 0);
-      return;
-    }
-    if (target.current === props.expanded) return;
-    target.current = props.expanded;
-    const animation = Animated.timing(progress, { toValue: props.expanded ? 1 : 0, duration: props.expanded ? 180 : 140, easing: MOTION.ease, useNativeDriver: false, isInteraction: false });
-    animation.start();
-    return () => animation.stop();
-  }, [props.expanded, long, reduced, progress, height]);
-  const folded = long && !props.expanded;
-  const style = !long || (props.expanded && (reduced || height === null)) ? null
-    : reduced || height === null ? { maxHeight: limit, overflow: "hidden" as const }
-    : { maxHeight: progress.interpolate({ inputRange: [0, 1], outputRange: [Math.min(limit, height), height] }), overflow: "hidden" as const };
-  const total = props.total ?? (height === null ? 0 : Math.max(1, Math.round(height / props.line)));
-  return (
-    <View>
-      <Animated.View style={style} testID={`${props.id}-text`}>
-        <View testID={`${props.id}-measure`} onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
-          {props.children}
-        </View>
-        {folded ? (
-          // A heading or code block cuts the last line anywhere: fade it out.
-          <View testID={`${props.id}-fade`} pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: props.line, flexDirection: "column" }}>
-            {Array.from({ length: FADE_STEPS }, (_, step) => (
-              <View key={step} style={{ flex: 1, backgroundColor: withAlpha(props.fadeColor, (step + 1) / FADE_STEPS) }} />
-            ))}
-          </View>
-        ) : null}
-      </Animated.View>
-      {long && total > 0 ? (
-        <View style={{ minHeight: props.touch ? 36 : 28, flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: props.expanded }} {...tipProps(props.expanded ? words.showLess : words.showAll(total))} onPress={props.onToggle} hitSlop={4} testID={`${props.id}-more`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-            <Icon name={props.expanded ? "ChevronsUp" : "ChevronsDown"} size={14} color={props.tokens.foregroundMuted} />
-            <Text style={{ fontSize: F.sm, color: props.tokens.foregroundMuted }}>{props.expanded ? words.showLess : words.showAll(total)}</Text>
-          </Pressable>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-const REPLY_LOADER_FRAMES = [
-  [1, 0, 0.78, 0, 0.56, 0.34], [0.78, 1, 0.56, 0, 0.34, 0],
-  [0.56, 0.78, 0.34, 1, 0, 0], [0.34, 0.56, 0, 0.78, 0, 1],
-  [0, 0.34, 0, 0.56, 1, 0.78], [0, 0, 1, 0.34, 0.78, 0.56],
-] as const;
-
 function ReplyLoading(props: { tokens: TaskTokens; language: TasksLanguage; waiting?: boolean; id?: string }) {
-  const reduced = useReducedMotion();
-  const [step, setStep] = useState(() => Math.floor((Date.now() % 950) * 6 / 950));
-  useEffect(() => {
-    if (reduced) return;
-    const timer = setInterval(() => setStep(Math.floor((Date.now() % 950) * 6 / 950)), 950 / 6);
-    return () => clearInterval(timer);
-  }, [reduced]);
   const label = props.language === "zh" ? (props.waiting ? "等待输出" : "正在回复") : (props.waiting ? "Waiting for reply" : "Replying");
   return (
     <View testID={props.id ?? "detail-message-working"} accessibilityRole="progressbar" accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: props.waiting ? 6 : 0, paddingTop: 8 }}>
-      <View style={{ width: 14, height: 14, alignItems: "center", justifyContent: "center" }}><View testID="detail-message-working-grid" style={{ width: 26 / 3, height: 14, flexDirection: "row", flexWrap: "wrap", columnGap: 2, rowGap: 2 }}>
-        {REPLY_LOADER_FRAMES[reduced ? 0 : step]!.map((opacity, index) => <View key={index} style={{ width: 10 / 3, height: 10 / 3, borderRadius: 2, backgroundColor: props.tokens.foreground, opacity }} />)}
-      </View></View>
+      <SyncedLoader color={props.tokens.foreground} gridTestID="detail-message-working-grid" />
       <Text style={{ fontSize: F.sm, color: props.tokens.foregroundMuted }}>{label}</Text>
     </View>
   );
@@ -2060,7 +2133,7 @@ function Usage(props: Inner) {
       {detailHero(card) !== "turn" ? <ContextBar context={contextView(card)} tokens={tokens} theme={props.theme} touch={touch} language={props.language} font={font} /> : null}
       <TokenBar mix={tokenMix(card)} tokens={tokens} theme={props.theme} touch={touch} language={props.language} font={font} />
       <View>
-        {line("cost", "Coins", words.totalCost, cost !== null ? `$${cost.toFixed(2)}` : "—", true)}
+        {cost !== null ? line("cost", "Coins", words.totalCost, `$${cost.toFixed(2)}`, true) : null}
         {line("turn", "Hourglass", words.lastTurnTime, card.timing.lastTurnMs !== null ? formatDuration(card.timing.lastTurnMs) : "—", false)}
       </View>
     </View>
@@ -2094,6 +2167,8 @@ function KeyCap(props: { label: string; tokens: TaskTokens }) {
 /** A header icon button, matching the toolbar's quiet outline on web. */
 export function RoundIcon(props: { icon: string; label: string; size: number; iconSize: number; tokens: TaskTokens; active?: boolean; onPress(): void; testID?: string }) {
   const { hovered, hoverProps } = useHover();
+  const fillSize = 24;
+  const base = props.active ? props.tokens.surface2 : props.tokens.card.background;
   return (
     <Pressable
       accessibilityRole="button"
@@ -2103,24 +2178,23 @@ export function RoundIcon(props: { icon: string; label: string; size: number; ic
       onPress={props.onPress}
       {...hoverProps}
       testID={props.testID}
-      style={({ pressed }) => {
-        const lift = surfaceLift(hovered, pressed);
-        return {
+      style={{
           width: props.size,
           height: props.size,
           marginVertical: -(props.size - 18) / 2,
-          borderRadius: Platform.OS === "web" ? 7 : props.size / 2,
+          borderRadius: 6,
           borderWidth: Platform.OS === "web" ? StyleSheet.hairlineWidth : 0,
-          borderColor: hovered ? props.tokens.border : "transparent",
+          borderColor: "transparent",
           alignItems: "center" as const,
           justifyContent: "center" as const,
-          backgroundColor: props.active ? props.tokens.surface2 : "transparent",
-          ...liftStyle(props.tokens, lift, Platform.OS === "web" ? { border: hovered ? props.tokens.border : "transparent" } : {}),
-          ...scaleStyle(lift.scale),
-        };
+          backgroundColor: props.active ? base : "transparent",
       }}
     >
-      <Icon name={props.icon} size={props.iconSize} color={props.active ? props.tokens.accent : hovered ? props.tokens.foreground : props.tokens.foregroundMuted} />
+      {({ pressed }) => <View pointerEvents="none" testID={props.testID ? `${props.testID}-fill` : undefined}
+        style={{ width: fillSize, height: fillSize, borderRadius: 6, alignItems: "center", justifyContent: "center",
+          backgroundColor: hoverFill(base, props.tokens.foreground, hovered, pressed, "transparent") }}>
+        <Icon name={props.icon} size={props.iconSize} color={props.active ? props.tokens.accent : hovered ? props.tokens.foreground : props.tokens.foregroundMuted} />
+      </View>}
     </Pressable>
   );
 }
@@ -2170,7 +2244,7 @@ function OutlineButton(props: {
   const chrome = 2 * (props.grow ? 10 : 12) + (leading ? 15 : 0) + (props.hint ? hintWidth : 0) + (props.trailing ? 14 : 0) + (pieces - 1) * gap + 1;
   const fit = useActionFit(props.label, `${scale}|${props.font}|${useWindowDimensions().fontScale}`, props.height, chrome);
   return (
-    <ActionPressable lift={props.grow ? "row" : "control"}
+    <ActionPressable flat lift={props.grow ? "row" : "control"}
       accessibilityRole="button"
       accessibilityLabel={props.label}
       hitSlop={Platform.OS !== "web" ? 4 : undefined}
@@ -2187,8 +2261,8 @@ function OutlineButton(props: {
         height: taskControlHeight(props.height, scale),
         paddingHorizontal: props.grow ? 10 : 12,
         borderRadius: 8,
-        ...liftedButtonOutline(tokens, hue.border, look === "plain", surfaceLift(hovered, pressed && !disabled, undefined, props.grow ? "row" : "control")),
-        backgroundColor: tokens.card.background,
+        ...buttonOutline(hue.border),
+        backgroundColor: hoverFill(tokens.card.background, tokens.foreground, hovered, pressed && !disabled),
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap,
@@ -2243,8 +2317,10 @@ export function DetailActionBar(given: {
   sidebar?: boolean;
   smallTablet?: boolean;
   flushBottom?: boolean;
+  horizontalInset?: number;
   /** The page still runs under this bar, so it casts the same edge the tabs do. */
   contentUnder?: boolean;
+  /** Only the task's controls (Stop, Open, Close), above a waiting request whose section holds its answers. */
   controlsOnly?: boolean;
 }) {
   const props = withoutServerActions(given);
@@ -2273,6 +2349,7 @@ export function DetailActionBar(given: {
   const ordered = [...respond].sort((a, b) => (a.action.behavior === "allow" ? 1 : 0) - (b.action.behavior === "allow" ? 1 : 0));
   const pairedOpen = !!props.onClose && (ownOpen || parentOpens) && !answer;
   if (props.controlsOnly) {
+    // An unknown request's "Answer" already opens the tab.
     const showOpen = !buttons.some((button) => button.kind === "open");
     return (
       <ActionRow testID="detail-question-controls" style={{ marginTop: 12, justifyContent: "flex-end" }}>
@@ -2284,7 +2361,7 @@ export function DetailActionBar(given: {
     );
   }
   return (
-    <ActionRow testID="detail-action-bar" style={{ paddingHorizontal: 12, paddingTop: (props.smallTablet ? 6 : 10) + (Platform.OS === "web" ? 0 : 4), paddingBottom: Platform.OS === "web" || props.flushBottom ? 0 : 4, alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: tokens.border, zIndex: props.contentUnder ? 1 : undefined, boxShadow: props.contentUnder ? scrollEdgeShadow(tokens.isDark, "up") : undefined, ...(props.onClose ? { flexWrap: "wrap", justifyContent: "flex-end" } : null) }}>
+    <ActionRow testID="detail-action-bar" style={{ paddingHorizontal: props.horizontalInset ?? 12, paddingTop: (props.smallTablet ? 6 : 10) + (Platform.OS === "web" ? 0 : 4), paddingBottom: Platform.OS === "web" || props.flushBottom ? 0 : 4, alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: tokens.border, zIndex: props.contentUnder ? 1 : undefined, boxShadow: props.contentUnder ? scrollEdgeShadow(tokens.isDark, "up") : undefined, ...(props.onClose ? { flexWrap: "wrap", justifyContent: "flex-end" } : null) }}>
       {asking ? (
         <>
           {ordered.map((button) => (
@@ -2415,11 +2492,6 @@ function readable(card: TaskCard, stop: string | null, read: DetailRead | null |
   return !stop && card.readable === true ? read ?? null : null;
 }
 
-/** A done task, not archived: Archive is offered for it. */
-function archivable(card: TaskCard): boolean {
-  return card.lane === "done" && !card.archived;
-}
-
 /** A done task of our own, not a provider subagent: Mark unread is offered for it. */
 function unreadable(card: TaskCard): boolean {
   return card.lane === "done" && !card.archived && !card.subagent;
@@ -2454,7 +2526,7 @@ function BarButton(props: { tokens: TaskTokens; icon?: string; glyph?: (color: s
   // A bar button spans its share of the bar, wider than a finger; a square one is covered by it.
   const liftAs = square || props.grow === false ? "control" : "row";
   return (
-    <ActionPressable lift={liftAs}
+    <ActionPressable flat lift={liftAs}
       accessibilityRole="button"
       accessibilityLabel={props.label}
       hitSlop={Platform.OS !== "web" ? 4 : undefined}
@@ -2471,8 +2543,8 @@ function BarButton(props: { tokens: TaskTokens; icon?: string; glyph?: (color: s
         flexShrink: square ? 0 : 1,
         paddingHorizontal: square ? 0 : padding,
         borderRadius: compact ? 8 : 10,
-        ...liftedButtonOutline(tokens, hue.border, look === "plain", surfaceLift(hovered, pressed && !disabled, undefined, liftAs)),
-        backgroundColor: tokens.card.background,
+        ...buttonOutline(hue.border),
+        backgroundColor: hoverFill(tokens.card.background, tokens.foreground, hovered, pressed && !disabled),
         opacity: disabled ? 0.6 : 1,
         flexDirection: "row",
         alignItems: "center",

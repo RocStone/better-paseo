@@ -6,6 +6,7 @@ import {
   detailHero,
   detailSections,
   replyBeforeHuman,
+  requestInSection,
   formatShare,
   formatSpan,
   formatTurnClock,
@@ -17,6 +18,7 @@ import {
 } from "../../client/tasks/cards/detail-model";
 import { sortSubtasks, subtaskHeading, subtaskMeta, subtaskModels, subtaskTime, titlePrefix } from "../../client/tasks/cards/details-format";
 import { formatClockTime } from "../../client/tasks/cards/format";
+import type { PermissionButton } from "../../client/tasks/actions";
 
 const NOW = Date.parse("2026-10-20T09:00:00.000Z");
 const MINUTE = 60_000;
@@ -24,6 +26,20 @@ const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const sample = (id: string): TaskCard => previewSampleCards(NOW).find((card) => card.id === id)!;
 
 describe("details card model", () => {
+  it("answers every waiting request kind in its section once it has buttons, so the board leaves its bottom bar out", () => {
+    const input = sample("sample-input");
+    const buttons: PermissionButton[] = [{ key: "allow", label: "Allow", variant: "primary", kind: "respond", action: { behavior: "allow", id: null } }];
+    for (const kind of ["tool", "plan", "mode", "question", "other"] as const) {
+      const card: TaskCard = { ...input, permission: { ...input.permission!, kind } };
+      expect(requestInSection(card, buttons)).toBe(true);
+      // No buttons (a hidden card's preview): the bar, if any, keeps the controls.
+      expect(requestInSection(card, [])).toBe(false);
+      // A request outside the waiting lane leads nothing, so its buttons stay with the bar.
+      expect(requestInSection({ ...card, lane: "running" }, buttons)).toBe(false);
+    }
+    expect(requestInSection(sample("sample-running"), buttons)).toBe(false);
+  });
+
   it("leads with what each state needs first, and orders the sections after it", () => {
     expect(detailHero(sample("sample-running"))).toBe("turn");
     expect(detailHero(sample("sample-input"))).toBe("permission");
@@ -276,15 +292,20 @@ describe("details card model", () => {
     ]);
   });
 
-  it("keeps a missing usage value as a slot, with the noun in the caption", () => {
+  it("omits missing cost and keeps captions for missing turn and tokens", () => {
     const done = sample("sample-done");
     const bare = { ...done, usage: null, timing: { ...done.timing, lastTurnMs: null, lastTurnEndedAt: null } };
     expect(summaryTiles(bare, NOW, "en").map((tile) => [tile.value, tile.short, tile.wide, tile.tip])).toEqual([
       [null, "Last turn not reported", "Last turn · Not reported", "Last turn not reported"],
-      [null, "Cost not reported", "Cost · Not reported", "Cost not reported"],
       [null, "Token not reported", "Token · Not reported", "Token not reported"],
     ]);
-    expect(summaryTiles(bare, NOW, "zh").map((tile) => tile.short)).toEqual(["上一轮未上报", "费用未上报", "Token 未上报"]);
+    expect(summaryTiles(bare, NOW, "zh").map((tile) => tile.short)).toEqual(["上一轮未上报", "Token 未上报"]);
+  });
+
+  it("keeps explicitly reported zero cost", () => {
+    const card = sample("sample-done");
+    const free = { ...card, usage: { ...card.usage!, totalCostUsd: 0 } };
+    expect(summaryTiles(free, NOW, "en").find((tile) => tile.key === "cost")?.value).toBe("$0.00");
   });
 
   it("says a turn whose end was not recorded was not reported, keeping its length", () => {
