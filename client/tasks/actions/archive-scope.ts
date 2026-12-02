@@ -1,4 +1,5 @@
 import type { PaseoApi } from "@getpaseo/client";
+import { agentHostApi } from "../data/agent-host";
 
 export type ArchiveScope = "self" | "tree";
 
@@ -8,7 +9,9 @@ export interface ArchiveProgress {
 }
 
 /** Read every active agent before changing any parent links or archive state. */
-export async function archiveScope(paseo: PaseoApi, parentId: string, scope: ArchiveScope, progress: ArchiveProgress): Promise<void> {
+export async function archiveScope(board: PaseoApi, parentId: string, scope: ArchiveScope, progress: ArchiveProgress): Promise<void> {
+  // The subtasks live on the parent's host: list them there, not on the board's own.
+  const paseo = agentHostApi(board, parentId);
   const children = new Map<string, string[]>();
   let cursor: string | undefined;
   do {

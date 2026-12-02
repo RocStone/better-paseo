@@ -4874,7 +4874,12 @@ function getStore(api: PaseoApi, remote = false): TaskStore {
  * host and merges them into the board's.
  */
 export function subscribeRemoteTasks(api: PaseoApi, listener: () => void, includeDone: boolean): () => void {
-  return getStore(api, true).subscribe(listener, { board: true, done: includeDone });
+  return getStore(api, true).subscribe(listener, { board: true, done: includeDone, historyScan: "board" });
+}
+
+/** `useTasks`' history window for another host's store: its scan reads that host's archived and failed history. */
+export function setRemoteHistoryWindow(api: PaseoApi, owner: object, window: DoneWindow | undefined): void {
+  getStore(api, true).setHistoryWindow(owner, window);
 }
 
 /** The snapshot `subscribeRemoteTasks` follows. */

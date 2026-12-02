@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as pluginClient from "@getpaseo/plugin/client";
 import type { PaseoApi } from "@getpaseo/client";
+import type { DoneWindow } from "../../../shared/tasks-settings";
 import { LANE_ORDER, type BoardCounts, type LaneId, type LaneModel, type TaskCard, type TaskHost, type TaskLabel } from "../model";
-import { laneCompare, remoteTasksSnapshot, setRemoteArchivedLane, subscribeRemoteTasks, type TasksHandle, type TasksOptions, type TasksRefreshResult, type WorkspaceOption } from "./index";
+import { AGENT_HOST } from "./agent-host";
+import { laneCompare, remoteTasksSnapshot, setRemoteArchivedLane, setRemoteHistoryWindow, subscribeRemoteTasks, type TasksHandle, type TasksOptions, type TasksRefreshResult, type WorkspaceOption } from "./index";
 
 /**
  * One board for every connected Paseo host.
@@ -120,10 +122,13 @@ export function useBoardHosts(own: { id: string; label: string }): BoardHosts {
   return useMemo(() => {
     const next = boardHosts(own, hosts, (serverId) => hostApi(serverId));
     const was = last.current;
-    const same = was !== null && JSON.stringify([was.multi, was.all, was.away]) === JSON.stringify([next.multi, next.all, next.away])
-      && was.remotes.length === next.remotes.length
+    const sameRemotes = was !== null && was.remotes.length === next.remotes.length
       && was.remotes.every((host, index) => host.id === next.remotes[index]!.id && host.label === next.remotes[index]!.label && host.api === next.remotes[index]!.api);
-    if (!same) last.current = next;
+    const same = sameRemotes && JSON.stringify([was.multi, was.all, was.away]) === JSON.stringify([next.multi, next.all, next.away]);
+    // Another host going away or coming back keeps the hosts still read as
+    // they were: a new list would let go of their subscriptions, and a store
+    // with none left drops its cards and reads them all again.
+    if (!same) last.current = sameRemotes ? { ...next, remotes: was.remotes } : next;
     return last.current!;
   }, [own.id, own.label, hosts]);
 }
@@ -145,10 +150,37 @@ export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOpt
   useLayoutEffect(() => {
     for (const host of remotes) setRemoteArchivedLane(host.api, archived);
   }, [remotes, archived]);
+  // Each remote store scans its host's history over the board's window, as `useTasks` has the own store do.
+  // Only a host that joins, leaves or gets a new window is told, so a change elsewhere restarts no scan.
+  const windowOwner = useMemo(() => ({}), []);
+  const windows = useRef(new Map<PaseoApi, DoneWindow | undefined>());
+  useLayoutEffect(() => {
+    const window = options.includeDone ? options.doneWindow : undefined;
+    const present = new Set(remotes.map((host) => host.api));
+    for (const api of [...windows.current.keys()]) {
+      if (present.has(api)) continue;
+      setRemoteHistoryWindow(api, windowOwner, undefined);
+      windows.current.delete(api);
+    }
+    for (const host of remotes) {
+      if (windows.current.has(host.api) && windows.current.get(host.api) === window) continue;
+      setRemoteHistoryWindow(host.api, windowOwner, window);
+      windows.current.set(host.api, window);
+    }
+  }, [remotes, windowOwner, options.doneWindow, options.includeDone]);
+  useLayoutEffect(() => () => {
+    for (const api of windows.current.keys()) setRemoteHistoryWindow(api, windowOwner, undefined);
+    windows.current.clear();
+  }, [windowOwner]);
   const subscribe = useMemo(() => (listener: () => void) => {
     const releases = remotes.map((host) => subscribeRemoteTasks(host.api, listener, options.includeDone));
     return () => {
-      for (const release of releases) release();
+      // Let go after the next subscription took hold: React swaps them in one
+      // pass, and a host in both would otherwise drop to no consumer, which
+      // clears its store and reads every list again.
+      queueMicrotask(() => {
+        for (const release of releases) release();
+      });
     };
   }, [remotes, options.includeDone]);
   const last = useRef<readonly RemoteTasks[]>(NO_REMOTE_TASKS);
@@ -399,8 +431,9 @@ export function routedPaseo(own: PaseoApi, route: (agentId: string) => PaseoApi 
   const agents = new Proxy(own.agents, {
     get: (target, key) => (key === "ref" ? ref : Reflect.get(target, key, target)),
   });
+  const hostOf = (agentId: string) => route(agentId);
   return new Proxy(own, {
-    get: (target, key) => (key === "agents" ? agents : Reflect.get(target, key, target)),
+    get: (target, key) => (key === "agents" ? agents : key === AGENT_HOST ? hostOf : Reflect.get(target, key, target)),
   });
 }
 

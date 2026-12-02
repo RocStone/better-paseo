@@ -74,7 +74,12 @@ function readErrorAction(errorKind: TextFileErrorKind | null, onMissing?: () => 
 const SidebarFileContext = createContext<SidebarOpen | null>(null);
 
 /** The file preview belongs to the selected task, independently of its details. */
-export function SidebarFilePanel({ taskId = null, children }: { taskId?: string | null; children?: React.ReactNode }) {
+/**
+ * `off`: this task's files are not on this plugin's machine (another host's
+ * task), so its file links get no preview here, which would read a same-named
+ * local path; they copy the path instead.
+ */
+export function SidebarFilePanel({ taskId = null, off = false, children }: { taskId?: string | null; off?: boolean; children?: React.ReactNode }) {
   const [selection, setSelection] = useState<{ taskId: string | null; file: SidebarFile | null }>({ taskId, file: null });
   if (selection.taskId !== taskId) setSelection({ taskId, file: null });
   const pending = useRef<SidebarFile | null>(null);
@@ -100,6 +105,7 @@ export function SidebarFilePanel({ taskId = null, children }: { taskId?: string 
     pending.current = null;
     setSelection({ taskId, file: null });
   };
+  if (off) return <SidebarFileContext.Provider value={null}>{children}</SidebarFileContext.Provider>;
   const file = selection.taskId === taskId ? selection.file : null;
   return <SidebarFileContext.Provider value={open}>
     {children}

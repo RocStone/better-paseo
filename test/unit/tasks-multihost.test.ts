@@ -391,6 +391,64 @@ describe("remote store", () => {
   });
 });
 
+describe("remote hosts on the board", () => {
+  const DAY = 86_400_000;
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const flush = () => act(async () => {
+    for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  });
+
+  function watch(remotes: { id: string; label: string; api: PaseoApi }[], options: { doneWindow: "24h" | "7d"; includeDone: boolean; includeArchived?: boolean }) {
+    const seen = { tasks: [] as readonly RemoteTasks[] };
+    function Probe(props: { remotes: typeof remotes }) {
+      seen.tasks = useRemoteTasks(props.remotes, options);
+      return null;
+    }
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(React.createElement(Probe, { remotes }));
+    });
+    return {
+      seen,
+      update: (next: typeof remotes) => act(() => renderer.update(React.createElement(Probe, { remotes: next }))),
+      unmount: () => act(() => renderer.unmount()),
+    };
+  }
+
+  it("scans another host's history, as the board's own store does", async () => {
+    const fake = createFakePaseo({ agents: [
+      ...Array.from({ length: 50 }, (_, index) => makeAgent({ id: `old-${index}`, workspaceId: "ws", status: "idle", updatedAt: ago(8 * DAY + index * 1_000) })),
+      makeAgent({ id: "six-day-archive", workspaceId: "ws", status: "closed", updatedAt: ago(9 * DAY), archivedAt: ago(6 * DAY) } as never),
+    ], workspaces: [makeWorkspace({ id: "ws", projectId: "prj", name: "app" })] });
+    const probe = watch([{ id: "srv-remote", label: "remote-box", api: fake.paseo }], { doneWindow: "7d", includeDone: true, includeArchived: true });
+    try {
+      await flush();
+      expect(probe.seen.tasks[0]!.tasks.byId.get("six-day-archive")?.lane).toBe("archived");
+    } finally {
+      probe.unmount();
+    }
+  });
+
+  it("keeps a host's subscription when another host joins the board", async () => {
+    const workspaces = [makeWorkspace({ id: "ws", projectId: "prj", name: "app" })];
+    const b = createFakePaseo({ agents: [makeAgent({ id: "b-run", workspaceId: "ws", status: "running", updatedAt: ago(1_000) })], workspaces });
+    const c = createFakePaseo({ agents: [makeAgent({ id: "c-run", workspaceId: "ws", status: "running", updatedAt: ago(1_000) })], workspaces });
+    const hostB = { id: "srv-b", label: "b", api: b.paseo };
+    const probe = watch([hostB], { doneWindow: "24h", includeDone: true });
+    try {
+      await flush();
+      expect(probe.seen.tasks[0]!.tasks.lanes.running.cards.map((card) => card.id)).toEqual(["b-run"]);
+      const listsBefore = b.calls.filter((call) => call.method === "agents.list").length;
+      probe.update([hostB, { id: "srv-c", label: "c", api: c.paseo }]);
+      await flush();
+      expect(b.calls.filter((call) => call.method === "agents.list").length).toBe(listsBefore);
+      expect(probe.seen.tasks.map((entry) => entry.tasks.lanes.running.cards.map((card) => card.id))).toEqual([["b-run"], ["c-run"]]);
+    } finally {
+      probe.unmount();
+    }
+  });
+});
+
 describe("a remote host's failed read, while the host stays online", () => {
   const OPTIONS = { doneWindow: "24h" as const, includeDone: true };
   const REMOTE: FailedHost = { id: "srv-remote", label: "remote-box" };

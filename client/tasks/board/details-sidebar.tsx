@@ -194,7 +194,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
     return (
       <View {...selectionWithoutComposer} style={{ flex: 1, minHeight: 0 }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
         {/* Keyed by the card: a jump to the parent or back starts at the top. */}
-        <SidebarFilePanel taskId={selection.id}>
+        <SidebarFilePanel taskId={selection.id} off={card !== undefined && remoteCard(card)}>
           <SheetScrollRoom>
             <ScrollView key={selection.id ?? ""} style={{ flex: 1, marginRight: parked?.marginRight ?? 0 }} contentContainerStyle={{ gap: DETAIL_CARD.gap, paddingRight: parked?.paddingRight ?? 0 }} {...detailScrollProps("column")} testID="details-sidebar-scroll">
               {content}
@@ -208,7 +208,7 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   return (
     <View {...selectionWithoutComposer} style={{ flex: 1, minHeight: 0, gap: DETAIL_CARD.gap }} onLayout={onLayout} testID={props.testID ?? "details-sidebar"}>
       {/* A tabbed card gives up the room inside, above its own foot. */}
-      <SidebarFilePanel taskId={selection.id}>
+      <SidebarFilePanel taskId={selection.id} off={card !== undefined && remoteCard(card)}>
         {columns ? <SheetScrollRoom>{content}</SheetScrollRoom> : content}
         {sheetActions}
       </SidebarFilePanel>
@@ -261,7 +261,8 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
     <PreferenceSyncSlot />
     <TaskDetailCards
       key={props.tabs ? card.id : undefined}
-      translationAgentId={card.subagent ? card.parent?.id : card.id}
+      // The plugin's server translates with the agent's own session, which another host's agent is not on.
+      translationAgentId={remoteCard(card) ? undefined : card.subagent ? card.parent?.id : card.id}
       {...detailActions(board, card)}
       searchQuery={board.params.query}
       theme={props.theme}

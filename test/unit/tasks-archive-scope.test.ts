@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
 import { archiveScope } from "../../client/tasks/actions/archive-scope";
+import { routedPaseo } from "../../client/tasks/data/hosts";
+
+vi.mock("react-native", () => import("./helpers/rn-mock"));
 
 const child = (id: string, parent: string) => ({ agent: { id, labels: { "paseo.parent-agent-id": parent } } });
 
@@ -54,5 +57,18 @@ describe("scoped archive through the existing host", () => {
     await expect(archiveScope(tree.paseo, "parent", "tree", treeProgress)).rejects.toThrow("archive failed");
     expect(tree.calls).toEqual(["archive:grandchild"]);
     expect(treeProgress).toEqual({ detached: 0, archived: 1 });
+  });
+});
+
+describe("scoped archive of another host's card", () => {
+  it("lists and archives the subtasks on the parent's host, not the board's own", async () => {
+    const own = fixture();
+    const remote = fixture();
+    const board = routedPaseo(own.paseo, (agentId) => (["parent", "child-a", "child-b", "grandchild"].includes(agentId) ? remote.paseo : null));
+    const progress = { detached: 0, archived: 0 };
+    await archiveScope(board, "parent", "tree", progress);
+    expect(own.list).not.toHaveBeenCalled();
+    expect(own.calls).toEqual([]);
+    expect(remote.calls).toEqual(["archive:grandchild", "archive:child-a", "archive:child-b", "archive:parent"]);
   });
 });
