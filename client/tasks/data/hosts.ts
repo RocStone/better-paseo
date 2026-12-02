@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import * as pluginClient from "@getpaseo/plugin/client";
 import type { PaseoApi } from "@getpaseo/client";
 import type { DoneWindow } from "../../../shared/tasks-settings";
@@ -439,10 +439,6 @@ export function routedPaseo(own: PaseoApi, route: (agentId: string) => PaseoApi 
 
 // --- Read failures -----------------------------------------------------------
 
-/** How long after a remote host's task read fails the board reads it again; each failure doubles it, to `REMOTE_RETRY_MAX_MS`. */
-export const REMOTE_RETRY_MS = 5_000;
-export const REMOTE_RETRY_MAX_MS = 60_000;
-
 /** An online host whose tasks the board could not read: its cards may be missing or out of date. */
 export interface FailedHost {
   id: string;
@@ -451,97 +447,26 @@ export interface FailedHost {
 
 const NO_FAILED: readonly FailedHost[] = [];
 
-interface FailureWatch {
-  label: string;
-  delay: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  retrying: boolean;
-}
-
 /**
  * The remote hosts whose task subscription or read failed while they stay
  * online, for the host notice: the merged handle carries only the board's
  * own error, and `BoardHosts.away` only connection states.
  *
- * A failed host's store is read again (`refresh`) after `REMOTE_RETRY_MS`,
- * then at doubling intervals. A refresh clears the store's error as it
- * starts, so a host stays listed until a retry lands, and the notice does
- * not blink with each attempt. A host whose error clears otherwise (the
- * board's own refresh) leaves the list; one that goes offline leaves it to
- * the away notice.
+ * It follows each host's store error and nothing else: the store reads a
+ * lost list again by itself (`LIST_RECOVERY_DELAYS_MS`), and a second retry
+ * here would read the host twice. A recovery's refresh clears the error as
+ * it starts, so the line leaves while a retry runs, and comes back if it fails.
+ * The same array while the failed hosts hold.
  */
 export function useRemoteReadFailures(remotes: readonly RemoteTasks[]): readonly FailedHost[] {
-  const [failed, setFailed] = useState<readonly FailedHost[]>(NO_FAILED);
-  const latest = useRef(remotes);
-  latest.current = remotes;
-  const control = useMemo(() => {
-    const watches = new Map<string, FailureWatch>();
-    let live = true;
-    const publish = () => {
-      if (!live) return;
-      const next = [...watches].map(([id, watch]) => ({ id, label: watch.label }));
-      setFailed((was) => (was.length === next.length && was.every((host, index) => host.id === next[index]!.id && host.label === next[index]!.label) ? was : next.length ? next : NO_FAILED));
-    };
-    const drop = (id: string, watch: FailureWatch) => {
-      if (watch.timer !== null) clearTimeout(watch.timer);
-      watches.delete(id);
-    };
-    const schedule = (id: string, watch: FailureWatch) => {
-      watch.timer = setTimeout(() => retry(id, watch), watch.delay);
-      watch.delay = Math.min(watch.delay * 2, REMOTE_RETRY_MAX_MS);
-    };
-    const retry = (id: string, watch: FailureWatch) => {
-      watch.timer = null;
-      const remote = latest.current.find((entry) => entry.host.id === id);
-      if (!remote || watches.get(id) !== watch) return;
-      watch.retrying = true;
-      void remote.tasks.refresh().catch((): TasksRefreshResult => "failed").then((result) => {
-        if (!live || watches.get(id) !== watch) return;
-        watch.retrying = false;
-        // The result, not the last drawn snapshot, says how the retry went: the
-        // store may have set its error again before the board drew it.
-        const error = latest.current.find((entry) => entry.host.id === id)?.tasks.error ?? null;
-        if (result === "failed" || (result === "done" && error !== null)) {
-          if (watch.timer === null) schedule(id, watch);
-        } else if (result === "done") {
-          drop(id, watch);
-          publish();
-        } else {
-          reconcile();
-        }
-      });
-    };
-    const reconcile = () => {
-      live = true;
-      const present = new Set(latest.current.map((remote) => remote.host.id));
-      for (const [id, watch] of [...watches]) if (!present.has(id)) drop(id, watch);
-      for (const remote of latest.current) {
-        const id = remote.host.id;
-        const watch = watches.get(id);
-        if (remote.tasks.error !== null) {
-          if (!watch) {
-            const added: FailureWatch = { label: remote.host.label, delay: REMOTE_RETRY_MS, timer: null, retrying: false };
-            watches.set(id, added);
-            schedule(id, added);
-          } else {
-            watch.label = remote.host.label;
-            if (watch.timer === null && !watch.retrying) schedule(id, watch);
-          }
-        } else if (watch && !watch.retrying) {
-          drop(id, watch);
-        }
-      }
-      publish();
-    };
-    const stop = () => {
-      live = false;
-      for (const [id, watch] of [...watches]) drop(id, watch);
-    };
-    return { reconcile, stop };
-  }, []);
-  useEffect(() => control.reconcile(), [remotes, control]);
-  useEffect(() => () => control.stop(), [control]);
-  return failed;
+  const last = useRef<readonly FailedHost[]>(NO_FAILED);
+  return useMemo(() => {
+    const next = remotes.filter((remote) => remote.tasks.error !== null).map((remote) => ({ id: remote.host.id, label: remote.host.label }));
+    const was = last.current;
+    if (was.length === next.length && was.every((host, index) => host.id === next[index]!.id && host.label === next[index]!.label)) return was;
+    last.current = next.length ? next : NO_FAILED;
+    return last.current;
+  }, [remotes]);
 }
 
 // --- Notice ------------------------------------------------------------------

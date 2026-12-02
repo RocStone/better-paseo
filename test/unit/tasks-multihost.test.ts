@@ -5,8 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
-import { filterLanes, remoteTasksSnapshot, setLastTurnLoader, setReadMarksLoader, setSubagentLoader, subscribeRemoteTasks, withSubagentCards, type TasksHandle } from "../../client/tasks/data";
-import { REMOTE_RETRY_MS, awayNotice, boardHosts, hostMethods, hostNotice, mergeHostTasks, readHostApis, useMergedTasks, useRemoteReadFailures, useRemoteTasks, routedPaseo, scopedId, stampCard, unscopeId, type BoardHosts, type FailedHost, type HostSummary, type RemoteTasks } from "../../client/tasks/data/hosts";
+import { LIST_RECOVERY_DELAYS_MS, filterLanes, remoteTasksSnapshot, setLastTurnLoader, setReadMarksLoader, setSubagentLoader, subscribeRemoteTasks, withSubagentCards, type TasksHandle } from "../../client/tasks/data";
+import { awayNotice, boardHosts, hostMethods, hostNotice, mergeHostTasks, readHostApis, useMergedTasks, useRemoteReadFailures, useRemoteTasks, routedPaseo, scopedId, stampCard, unscopeId, type BoardHosts, type FailedHost, type HostSummary, type RemoteTasks } from "../../client/tasks/data/hosts";
 import { EMPTY_FILTERS, LANE_ORDER, remoteCard, type LaneId, type LaneModel, type TaskCard } from "../../client/tasks/model";
 import { sampleCards } from "../../client/tasks/sample-cards";
 import { activeChips, buildFilterOptions, clearedParams } from "../../client/tasks/board/filter-options";
@@ -494,7 +494,10 @@ describe("a remote host's failed read, while the host stays online", () => {
   }
   const statusList = (options: { filter?: { statuses?: string[] } }) => options.filter?.statuses?.includes("running") === true;
 
-  it("names the host when its first read fails, and drops it once a retry reads its tasks", async () => {
+  const RETRY = LIST_RECOVERY_DELAYS_MS[0]!;
+  const lists = (fake: ReturnType<typeof remoteFake>) => fake.calls.filter((call) => call.method === "agents.list" && statusList(call.input as never)).length;
+
+  it("names the host when its first read fails, and drops it once the store reads its tasks again", async () => {
     vi.useFakeTimers();
     const fake = remoteFake();
     fake.failNextAgentList(statusList, "remote list failed");
@@ -504,16 +507,9 @@ describe("a remote host's failed read, while the host stays online", () => {
       expect(probe.seen.tasks[0]!.tasks.error).toBe("remote list failed");
       expect(probe.cards()).toEqual([]);
       expect(probe.seen.failed).toEqual([REMOTE]);
-      // Nothing reads it again before the retry is due.
-      await settle(REMOTE_RETRY_MS - 1);
+      await settle(RETRY - 1);
       expect(probe.seen.failed).toEqual([REMOTE]);
-      // The retry is slow to answer: its refresh has cleared the store's error, and the host stays named until it lands.
-      const answer = fake.holdReady();
       await settle(1);
-      expect(probe.seen.tasks[0]!.tasks.error).toBeNull();
-      expect(probe.seen.failed).toEqual([REMOTE]);
-      answer();
-      await settle();
       expect(probe.seen.tasks[0]!.tasks.error).toBeNull();
       expect(probe.cards()).toEqual(["remote-run"]);
       expect(probe.seen.failed).toEqual([]);
@@ -522,7 +518,7 @@ describe("a remote host's failed read, while the host stays online", () => {
     }
   });
 
-  it("keeps the host named through a failed retry, without a blink, and backs off before the next", async () => {
+  it("keeps the host named through a failed retry of the store, and drops it once one reads its tasks", async () => {
     vi.useFakeTimers();
     const fake = remoteFake();
     fake.failNextAgentList(statusList, "remote list failed");
@@ -530,37 +526,25 @@ describe("a remote host's failed read, while the host stays online", () => {
     const probe = watchRemote(fake.paseo);
     try {
       await settle();
-      expect(probe.seen.failed).toEqual([REMOTE]);
-      const firstNamed = probe.seen.failures.findIndex((failed) => failed.length > 0);
-      await settle(REMOTE_RETRY_MS);
+      const first = lists(fake);
+      await settle(RETRY);
+      expect(lists(fake)).toBe(first + 1);
       expect(probe.seen.tasks[0]!.tasks.error).toBe("remote list failed again");
       expect(probe.seen.failed).toEqual([REMOTE]);
-      const lists = () => fake.calls.filter((call) => call.method === "agents.list" && statusList(call.input as never)).length;
-      const before = lists();
-      // The next retry waits twice as long.
-      await settle(REMOTE_RETRY_MS);
-      expect(lists()).toBe(before);
-      await settle(REMOTE_RETRY_MS);
-      expect(lists()).toBe(before + 1);
+      await settle(LIST_RECOVERY_DELAYS_MS[1]!);
       expect(probe.cards()).toEqual(["remote-run"]);
       expect(probe.seen.failed).toEqual([]);
-      // From the first failure to the recovery, the notice never went away in between.
-      const named = probe.seen.failures.slice(firstNamed);
-      const cleared = named.findIndex((failed) => failed.length === 0);
-      expect(cleared).toBeGreaterThan(0);
-      expect(named.slice(cleared).every((failed) => failed.length === 0)).toBe(true);
     } finally {
       probe.unmount();
     }
   });
 
-  it("keeps the host named when a retry fails before the board draws the store's new error", async () => {
-    vi.useFakeTimers();
+  it("names exactly the hosts whose store has an error, and keeps the list while they hold", () => {
     const base = handle([]);
-    let answer!: (result: "failed") => void;
-    const refresh = vi.fn(() => new Promise<"failed">((resolve) => { answer = resolve; }));
-    const remote = { id: REMOTE.id, label: REMOTE.label, api: fakeApi("remote") };
-    const entry = (error: string | null): RemoteTasks => ({ host: remote, tasks: { ...base, error, refresh } });
+    const remote = (id: string) => ({ id, label: `${id}-box`, api: fakeApi(id) });
+    const a = remote("srv-a");
+    const b = remote("srv-b");
+    const entry = (host: typeof a, error: string | null): RemoteTasks => ({ host, tasks: { ...base, error } });
     const seen: (readonly FailedHost[])[] = [];
     function Probe(props: { remotes: readonly RemoteTasks[] }) {
       seen.push(useRemoteReadFailures(props.remotes));
@@ -568,35 +552,21 @@ describe("a remote host's failed read, while the host stays online", () => {
     }
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
-      renderer = TestRenderer.create(React.createElement(Probe, { remotes: [entry("remote list failed")] }));
+      renderer = TestRenderer.create(React.createElement(Probe, { remotes: [entry(a, "failed"), entry(b, null)] }));
     });
     try {
-      await settle();
-      expect(seen.at(-1)).toEqual([REMOTE]);
-      await settle(REMOTE_RETRY_MS);
-      expect(refresh).toHaveBeenCalledTimes(1);
-      // The retry's refresh cleared the store's error, and the board drew that.
-      act(() => renderer.update(React.createElement(Probe, { remotes: [entry(null)] })));
-      expect(seen.at(-1)).toEqual([REMOTE]);
-      // The retry fails; the store's new error is not drawn yet.
-      await act(async () => {
-        answer("failed");
-        await Promise.resolve();
-      });
-      expect(seen.at(-1)).toEqual([REMOTE]);
-      act(() => renderer.update(React.createElement(Probe, { remotes: [entry("remote list failed again")] })));
-      expect(seen.every((failed, index) => index === 0 || failed.length === 1)).toBe(true);
-      // The next retry still waits twice as long.
-      await settle(REMOTE_RETRY_MS);
-      expect(refresh).toHaveBeenCalledTimes(1);
-      await settle(REMOTE_RETRY_MS);
-      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(seen.at(-1)).toEqual([{ id: "srv-a", label: "srv-a-box" }]);
+      const named = seen.at(-1);
+      act(() => renderer.update(React.createElement(Probe, { remotes: [entry(a, "failed again"), entry(b, null)] })));
+      expect(seen.at(-1)).toBe(named);
+      act(() => renderer.update(React.createElement(Probe, { remotes: [entry(a, null), entry(b, null)] })));
+      expect(seen.at(-1)).toEqual([]);
     } finally {
       act(() => renderer.unmount());
     }
   });
 
-  it("names the host when its live subscription fails, and drops it once a retry reads it again", async () => {
+  it("names the host when its live subscription fails, and drops it once the store reads it again", async () => {
     vi.useFakeTimers();
     const fake = remoteFake();
     const probe = watchRemote(fake.paseo);
@@ -610,7 +580,7 @@ describe("a remote host's failed read, while the host stays online", () => {
       expect(probe.seen.failed).toEqual([REMOTE]);
       // The retry's new list carries what changed meanwhile.
       fake.setAgentSilently(makeAgent({ id: "remote-new", workspaceId: "ws", status: "running", updatedAt: at(2), lastUserMessageAt: at(2) }));
-      await settle(REMOTE_RETRY_MS);
+      await settle(RETRY);
       expect(probe.seen.tasks[0]!.tasks.error).toBeNull();
       expect(probe.cards()).toEqual(expect.arrayContaining(["remote-run", "remote-new"]));
       expect(probe.seen.failed).toEqual([]);

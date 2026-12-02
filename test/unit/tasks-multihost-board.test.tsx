@@ -6,7 +6,6 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LANE_ORDER } from "../../client/tasks/model";
-import { REMOTE_RETRY_MS } from "../../client/tasks/data/hosts";
 import TestRenderer, { act, type ReactTestInstance } from "react-test-renderer";
 import "./helpers/quiet-renderer";
 
@@ -199,15 +198,13 @@ describe("a board with two hosts", () => {
     expect(openAgent).toHaveBeenCalledWith({ agentId: "local-task" });
   });
 
-  it("says when an online host's tasks could not be read, and clears it once a retry reads them", async () => {
+  it("says when an online host's tasks could not be read, and clears it once its store reads them again", async () => {
     vi.useFakeTimers();
     type Handle = { lanes: Record<string, { cards: unknown[] }>; error: string | null; refresh: () => Promise<string> };
     const healthy = remoteStore.healthy as Handle;
     // The host stays online throughout (`HOSTS`): only its task read fails, then works again.
-    const refresh = vi.fn(async () => {
-      remoteStore.set(healthy);
-      return "done";
-    });
+    // The store reads it again on its own schedule; the board never asks it to.
+    const refresh = vi.fn(async () => "done");
     const empty = Object.fromEntries(LANE_ORDER.map((lane) => [lane, { ...healthy.lanes[lane], cards: [] }]));
     remoteStore.snapshot = { ...healthy, lanes: empty, byId: new Map(), error: "remote list failed", refresh };
     await act(async () => {
@@ -228,11 +225,14 @@ describe("a board with two hosts", () => {
     expect(noticeText()).toBe("Couldn't load tasks from remote-box; some may be missing. Retrying.");
     expect(renderer!.root.findAll((node) => (node.type as unknown) === "Icon" && node.props.name === "CircleAlert").length).toBeGreaterThan(0);
     expect(renderer!.root.findAll((node) => typeof node.type !== "string" && node.props.card?.id === "remote-task")).toHaveLength(0);
-    expect(refresh).not.toHaveBeenCalled();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(REMOTE_RETRY_MS);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(noticeText()).toBe("Couldn't load tasks from remote-box; some may be missing. Retrying.");
+    await act(async () => {
+      remoteStore.set(healthy);
+    });
     expect(notice()).toHaveLength(0);
     expect(cardFor("remote-task").props.card.host).toEqual({ id: "srv-remote", label: "remote-box", remote: true });
   });
