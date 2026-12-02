@@ -145,7 +145,7 @@ const NO_REMOTE_TASKS: readonly RemoteTasks[] = [];
  * Subscribes to each remote host's store as `useTasks` does to the board's
  * own, and returns their snapshots: the same array while none changed.
  */
-export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOptions): readonly RemoteTasks[] {
+export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOptions, beforeRelease?: (api: PaseoApi) => void): readonly RemoteTasks[] {
   const archived = options.includeDone && options.includeArchived === true;
   useLayoutEffect(() => {
     for (const host of remotes) setRemoteArchivedLane(host.api, archived);
@@ -179,10 +179,11 @@ export function useRemoteTasks(remotes: readonly RemoteHost[], options: TasksOpt
       // pass, and a host in both would otherwise drop to no consumer, which
       // clears its store and reads every list again.
       queueMicrotask(() => {
+        for (const host of remotes) beforeRelease?.(host.api);
         for (const release of releases) release();
       });
     };
-  }, [remotes, options.includeDone]);
+  }, [remotes, options.includeDone, beforeRelease]);
   const last = useRef<readonly RemoteTasks[]>(NO_REMOTE_TASKS);
   const getSnapshot = useMemo(() => () => {
     if (remotes.length === 0) return NO_REMOTE_TASKS;
@@ -263,6 +264,7 @@ function laneOf(own: LaneModel, others: readonly LaneModel[], cards: TaskCard[],
     cards: resort ? cards.sort(laneCompare(own.id)) : cards,
     hasMore: own.hasMore || others.some((lane) => lane.hasMore),
     loading: own.loading || others.some((lane) => lane.loading),
+    initialLoading: own.initialLoading === true || others.some((lane) => lane.initialLoading === true),
   };
 }
 
@@ -501,8 +503,20 @@ export function failedNotice(failed: readonly FailedHost[], language: "en" | "zh
 }
 
 /** The board's host notice: offline or reconnecting hosts first, then online ones whose read failed; null while every host is read. */
-export function hostNotice(away: BoardHosts["away"], failed: readonly FailedHost[], language: "en" | "zh"): HostNotice | null {
-  const parts = [awayNotice(away, language), failedNotice(failed, language)].filter((part): part is string => part !== null);
+/** The line naming online hosts whose first read has not landed yet: their cards are still to come. */
+export function loadingNotice(loading: readonly FailedHost[], language: "en" | "zh"): string | null {
+  if (loading.length === 0) return null;
+  const list = listOf(loading.map((host) => host.label), language);
+  return language === "zh" ? `正在读取 ${list} 的任务…` : `Loading tasks from ${list}…`;
+}
+
+/** The online hosts whose store is not ready yet and has no error: their first read is still on its way. */
+export function loadingHosts(remotes: readonly RemoteTasks[]): FailedHost[] {
+  return remotes.filter((remote) => !remote.tasks.ready && remote.tasks.error === null).map((remote) => ({ id: remote.host.id, label: remote.host.label }));
+}
+
+export function hostNotice(away: BoardHosts["away"], failed: readonly FailedHost[], language: "en" | "zh", loading: readonly FailedHost[] = []): HostNotice | null {
+  const parts = [awayNotice(away, language), failedNotice(failed, language), loadingNotice(loading, language)].filter((part): part is string => part !== null);
   if (parts.length === 0) return null;
   return { text: parts.join(language === "zh" ? "" : " "), failed: failed.length > 0 };
 }

@@ -5,8 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PaseoApi } from "@getpaseo/client";
-import { LIST_RECOVERY_DELAYS_MS, filterLanes, remoteTasksSnapshot, setLastTurnLoader, setReadMarksLoader, setSubagentLoader, subscribeRemoteTasks, withSubagentCards, type TasksHandle } from "../../client/tasks/data";
-import { awayNotice, boardHosts, hostMethods, hostNotice, mergeHostTasks, readHostApis, useMergedTasks, useRemoteReadFailures, useRemoteTasks, routedPaseo, scopedId, stampCard, unscopeId, type BoardHosts, type FailedHost, type HostSummary, type RemoteTasks } from "../../client/tasks/data/hosts";
+import { LIST_RECOVERY_DELAYS_MS, holdRemoteTasks, filterLanes, remoteTasksSnapshot, setLastTurnLoader, setReadMarksLoader, setSubagentLoader, subscribeRemoteTasks, withSubagentCards, type TasksHandle } from "../../client/tasks/data";
+import { awayNotice, loadingHosts, boardHosts, hostMethods, hostNotice, mergeHostTasks, readHostApis, useMergedTasks, useRemoteReadFailures, useRemoteTasks, routedPaseo, scopedId, stampCard, unscopeId, type BoardHosts, type FailedHost, type HostSummary, type RemoteTasks } from "../../client/tasks/data/hosts";
 import { EMPTY_FILTERS, LANE_ORDER, remoteCard, type LaneId, type LaneModel, type TaskCard } from "../../client/tasks/model";
 import { sampleCards } from "../../client/tasks/sample-cards";
 import { activeChips, buildFilterOptions, clearedParams } from "../../client/tasks/board/filter-options";
@@ -329,6 +329,25 @@ describe("host filter", () => {
   });
 });
 
+describe("a host still loading", () => {
+  it("is named in the notice until its first read lands, and marks the lane loading", () => {
+    const remote = { id: "srv-remote", label: "remote-box", api: fakeApi("remote") };
+    const loading: RemoteTasks = { host: remote, tasks: { ...handle([]), ready: false } };
+    const failed: RemoteTasks = { host: remote, tasks: { ...handle([]), ready: false, error: "down" } };
+    const ready: RemoteTasks = { host: remote, tasks: handle([]) };
+    expect(loadingHosts([loading])).toEqual([{ id: "srv-remote", label: "remote-box" }]);
+    expect(loadingHosts([failed, ready])).toEqual([]);
+    expect(hostNotice([], [], "en", loadingHosts([loading]))?.text).toBe("Loading tasks from remote-box…");
+    expect(hostNotice([], [], "en", [])).toBeNull();
+    const lanes = lanesOf([]);
+    const remoteHandle = handle([], { lanes: { ...lanes, running: { ...lanes.running, initialLoading: true } } });
+    const hosts: BoardHosts = { multi: true, all: [OWN, { id: remote.id, label: remote.label }], remotes: [remote], away: [] };
+    const merged = mergeHostTasks(handle([]), hosts, [{ host: remote, tasks: remoteHandle }]);
+    expect(merged.tasks.lanes.running.initialLoading).toBe(true);
+    expect(merged.tasks.lanes.review.initialLoading).toBe(false);
+  });
+});
+
 describe("awayNotice", () => {
   it("names the hosts whose cards are missing, once", () => {
     expect(awayNotice([], "en")).toBeNull();
@@ -398,10 +417,10 @@ describe("remote hosts on the board", () => {
     for (let index = 0; index < 32; index += 1) await Promise.resolve();
   });
 
-  function watch(remotes: { id: string; label: string; api: PaseoApi }[], options: { doneWindow: "24h" | "7d"; includeDone: boolean; includeArchived?: boolean }) {
+  function watch(remotes: { id: string; label: string; api: PaseoApi }[], options: { doneWindow: "24h" | "7d"; includeDone: boolean; includeArchived?: boolean }, beforeRelease?: (api: PaseoApi) => void) {
     const seen = { tasks: [] as readonly RemoteTasks[] };
     function Probe(props: { remotes: typeof remotes }) {
-      seen.tasks = useRemoteTasks(props.remotes, options);
+      seen.tasks = useRemoteTasks(props.remotes, options, beforeRelease);
       return null;
     }
     let renderer!: TestRenderer.ReactTestRenderer;
@@ -426,6 +445,31 @@ describe("remote hosts on the board", () => {
       expect(probe.seen.tasks[0]!.tasks.byId.get("six-day-archive")?.lane).toBe("archived");
     } finally {
       probe.unmount();
+    }
+  });
+
+  it("keeps another host's lists warm after the board closes, so a reopen reads nothing", async () => {
+    const workspaces = [makeWorkspace({ id: "ws", projectId: "prj", name: "app" })];
+    const fake = createFakePaseo({ agents: [makeAgent({ id: "b-run", workspaceId: "ws", status: "running", updatedAt: ago(1_000) })], workspaces });
+    const host = { id: "srv-b", label: "b", api: fake.paseo };
+    const linger = (api: PaseoApi) => holdRemoteTasks(api, "linger", 30_000);
+    const first = watch([host], { doneWindow: "24h", includeDone: true }, linger);
+    await flush();
+    first.unmount();
+    await flush();
+    expect(fake.openSubscriptions()).toBeGreaterThan(0);
+    const lists = fake.calls.filter((call) => call.method === "agents.list").length;
+    const again = watch([host], { doneWindow: "24h", includeDone: true }, linger);
+    try {
+      expect(again.seen.tasks[0]!.tasks.ready).toBe(true);
+      expect(again.seen.tasks[0]!.tasks.lanes.running.cards.map((card) => card.id)).toEqual(["b-run"]);
+      await flush();
+      expect(fake.calls.filter((call) => call.method === "agents.list").length).toBe(lists);
+    } finally {
+      again.unmount();
+      await flush();
+      holdRemoteTasks(fake.paseo, "linger", 0);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     }
   });
 

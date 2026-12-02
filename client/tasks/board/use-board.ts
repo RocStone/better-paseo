@@ -11,7 +11,7 @@ import { DEFAULT_TASKS_SETTINGS, TASKS_SETTINGS, effectiveCard, type CardSetting
 import { permissionButtons, respondToPermission, useArchiveControl, useReadControl, useStopControl, useUnarchiveControl, useUnreadControl, type ArchiveControl, type PermissionButton, type ReadControl, type StopControl, type UnarchiveControl, type UnreadControl } from "../actions";
 import type { CardCallbacks, TaskClock } from "../cards";
 import { filterLanes, openedTask, setTasksArchivedLane, useTasks, withSubagentCards, type TasksHandle } from "../data";
-import { hostApi, hostNotice as hostNoticeOf, routedPaseo, useBoardHosts, useMergedTasks, useRemoteReadFailures, useRemoteTasks, type BoardHosts, type HostNotice } from "../data/hosts";
+import { hostApi, hostNotice as hostNoticeOf, loadingHosts, routedPaseo, useBoardHosts, useMergedTasks, useRemoteReadFailures, useRemoteTasks, type BoardHosts, type HostNotice } from "../data/hosts";
 import { useSearchFirstPrompts, retrySearchPrompt, type SearchCoverageControl } from "../data/search-first-prompts";
 import { useSearchConversations } from "../data/search-conversations";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
@@ -20,7 +20,7 @@ import { useDeviceTasksPreferences } from "../device-preferences";
 import { DEFAULT_CARD_TITLE_LINES, type CardTitleLineCount } from "../device-store";
 import { MOTION } from "./board-style";
 import { carriedSettings, useCarriedTasks } from "./carry";
-import { lingerBoard } from "./prefetch";
+import { lingerBoard, lingerRemoteBoard } from "./prefetch";
 import { cardFilterState, clearedParams, filterToCard } from "./filter-options";
 import { encodeSort, nameCompare, sortLaneCards } from "./sort";
 import {
@@ -329,7 +329,7 @@ export function useBoard(
   // The availability probe asks this plugin's server, which sees only this host's directories: the board's own cards only.
   const availability = useTaskAvailability(useCarriedTasks(hostId, options, useTasks(paseo, options, lingerBoard)), visible, hostId);
   // Every other online host's cards, in the same lanes (`data/hosts.ts`). One host: the board's own data, as it was.
-  const remoteTasks = useRemoteTasks(hosts.remotes, options);
+  const remoteTasks = useRemoteTasks(hosts.remotes, options, lingerRemoteBoard);
   const merged = useMergedTasks(availability.tasks, hosts, remoteTasks);
   // A remote host's failed read stays out of `tasks.error` (this host's toast): the host notice names it, and it is read again.
   const failedHosts = useRemoteReadFailures(remoteTasks);
@@ -642,7 +642,7 @@ export function useBoard(
     [hasNavigation, stopAvailable, readAvailable, unarchiveAvailable, open, handlers, setParams, titleUpdates, write, cardById, conversations.status, questionDialog],
   );
 
-  const hostNotice = useMemo(() => hostNoticeOf(hosts.away, failedHosts, language), [hosts.away, failedHosts, language]);
+  const hostNotice = useMemo(() => hostNoticeOf(hosts.away, failedHosts, language, loadingHosts(remoteTasks)), [hosts.away, failedHosts, language, remoteTasks]);
   const guardedRead = useMemo(() => ({
     ...read,
     pending: (agentId: string) => read.pending(agentId) || checkingWrites.has(`read:${agentId}`),

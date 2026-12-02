@@ -4887,6 +4887,11 @@ export function remoteTasksSnapshot(api: PaseoApi, options: TasksOptions): Tasks
   return getStore(api, true).getSnapshot(options);
 }
 
+/** `holdTasks` for another host's store: the same warm hold, on the store that reads it through its own API. */
+export function holdRemoteTasks(api: PaseoApi, reason: TasksHoldReason, ms: number | null): void {
+  getStore(api, true).hold(reason, ms);
+}
+
 /** `setTasksArchivedLane` for another host's store. */
 export function setRemoteArchivedLane(api: PaseoApi, on: boolean): void {
   getStore(api, true).setArchivedLane(on);
